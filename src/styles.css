@@ -644,3 +644,141 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .card { border: none; }
   body { background: #fff; }
 }
+
+
+/* ---------- v4 additions ---------- */
+
+.items { display: flex; flex-direction: column; gap: 6px; }
+
+.items__row {
+  display: grid;
+  grid-template-columns: 1fr 130px 30px;
+  gap: 6px;
+  align-items: center;
+}
+
+.divider { height: 1px; background: var(--line); margin: 2px 0; }
+
+.formula {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--ink);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 9px 11px;
+  font-variant-numeric: tabular-nums;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.switches { display: flex; flex-direction: column; gap: 10px; }
+
+@media (max-width: 680px) {
+  .items__row { grid-template-columns: 1fr 104px 28px; }
+}
+
+/* ---------- 운임 내역 (교통수단별) ---------- */
+.farehead {
+  grid-template-columns: 28px minmax(0, 1fr) 120px 72px 120px 32px;
+}
+.farerow {
+  grid-template-columns: 28px minmax(0, 1fr) 120px 72px 120px 32px;
+}
+@media (max-width: 880px) {
+  .farehead { display: none; }
+  .farerow {
+    grid-template-columns: 28px minmax(0, 1fr) 1fr;
+    row-gap: 6px;
+  }
+}
+
+
+/* ============================================================
+   v6 : 별지 제3호서식 입력 구조
+   ============================================================ */
+
+/* 운임 ⒟ 내역 : 일자 · 교통편 · 출발 · 도착 · 등급 · 금액 · 카드 */
+.legshead {
+  grid-template-columns: 26px 128px minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr) 70px 124px 56px 30px;
+}
+.legrow {
+  grid-template-columns: 26px 128px minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr) 70px 124px 56px 30px;
+}
+
+/* 정액 여비 행 : 구분 · 일수 · 단가 · 감액 · 청구액 · 카드 */
+.allowhead {
+  grid-template-columns: 96px 96px 124px minmax(0, 1fr) 130px 56px;
+}
+.allowrow {
+  grid-template-columns: 96px 96px 124px minmax(0, 1fr) 130px 56px;
+}
+.allowrow__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* 개인 / 카드 토글 */
+.chk {
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.chk:hover { border-color: var(--line-strong); color: var(--ink); }
+.chk--on {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 청구액 확인표 */
+.sumtable {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.sumrow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.sumrow:last-child { border-bottom: none; }
+.sumrow span { color: var(--muted); }
+.sumrow b {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.sumrow--total { background: var(--surface-3); }
+.sumrow--total span { color: var(--ink); font-weight: 600; }
+.sumrow--total b { font-weight: 700; }
+
+.formula { white-space: normal; line-height: 1.8; }
+
+@media (max-width: 1080px) {
+  .legshead { display: none; }
+  .legrow {
+    grid-template-columns: 26px 1fr 1fr 56px 30px;
+    row-gap: 6px;
+  }
+  .allowhead { display: none; }
+  .allowrow {
+    grid-template-columns: 90px 1fr 1fr 56px;
+    row-gap: 6px;
+  }
+}

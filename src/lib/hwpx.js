@@ -62,15 +62,27 @@ export function tbl(rows, widths, id) {
   out += '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>'
   out += '<hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="283" right="283" top="141" bottom="141"/>'
 
+  /* 점유 그리드 : rowspan 으로 가려진 칸은 건너뛴다 */
+  const taken = []
+  for (let r = 0; r < rowCnt; r++) {
+    taken.push(new Array(colCnt).fill(false))
+  }
+
   for (let r = 0; r < rows.length; r++) {
     out += '<hp:tr>'
     let c = 0
     for (let i = 0; i < rows[r].length; i++) {
       const it = rows[r][i] || {}
       const span = it.colspan || 1
+      const rspan = it.rowspan || 1
+      while (c < colCnt && taken[r][c]) c += 1
+      if (c >= colCnt) break
       let w = 0
-      for (let k = c; k < c + span && k < widths.length; k++) w += widths[k]
-      out += tc(it.t, c, r, w, rowH, span, it.rowspan || 1, !!it.head, it.align === undefined ? AL.center : it.align)
+      for (let k = c; k < c + span && k < colCnt; k++) w += widths[k]
+      for (let rr = r; rr < r + rspan && rr < rowCnt; rr++) {
+        for (let cc = c; cc < c + span && cc < colCnt; cc++) taken[rr][cc] = true
+      }
+      out += tc(it.t, c, r, w, rowH * rspan, span, rspan, !!it.head, it.align === undefined ? AL.center : it.align)
       c += span
     }
     out += '</hp:tr>'
@@ -81,7 +93,7 @@ export function tbl(rows, widths, id) {
 
 /* ---------- static parts ---------- */
 
-const VERSION = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.4" application="yeobi-app" appVersion="3.0"/>'
+const VERSION = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.4" application="yeobi-app" appVersion="6.0"/>'
 
 const CONTAINER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<ocf:container xmlns:ocf="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf"><ocf:rootfiles><ocf:rootfile full-path="Contents/content.hpf" media-type="application/hwpml-package+xml"/></ocf:rootfiles></ocf:container>'
 

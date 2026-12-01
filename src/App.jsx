@@ -1,11 +1,18 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import {
   DEFAULTS, loadState, saveState, clearState, compute, won, num, today,
-  loadRoutes, saveRoute, lookupRoute, deleteRoute, routeKey,
-  loadPeople, savePerson, deletePerson, loadPrefs, savePrefs,
+  loadRoutes, saveRoute, lookupRoute, deleteRoute,
+  loadPeople, savePerson, loadPrefs, savePrefs,
   fetchDistanceKakao, fileSize,
+  TRANSPORTS, transportMeta, transportKind,
+  RATIOS, dateOnly,
 } from './lib/calc.js'
 import { downloadOne, downloadBundle, openPrintView, download } from './lib/docs.js'
+import {
+  PLACE_NAMES, estimateDistance,
+  loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, autoDays,
+  CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
+} from './lib/auto.js'
 
 /* ============================================================
    small primitives
@@ -148,10 +155,132 @@ function Note({ kind, children }) {
    steps meta
    ============================================================ */
 
+function Items({ items, onAdd, onSet, onDel, label, ph }) {
+  return (
+    <div className="items">
+      {(items || []).map((it, i) => (
+        <div className="items__row" key={i}>
+          <input
+            className="input"
+            value={it.label || ''}
+            placeholder={ph}
+            onChange={(e) => onSet(i, 'label', e.target.value)}
+          />
+          <div className="inputgroup">
+            <input
+              className="input input--num"
+              inputMode="numeric"
+              value={it.amount === 0 || it.amount ? String(it.amount) : ''}
+              onChange={(e) => onSet(i, 'amount', e.target.value.replace(/[^0-9]/g, ''))}
+            />
+            <span className="inputgroup__unit">원</span>
+          </div>
+          <button type="button" className="row__del" onClick={() => onDel(i)}>×</button>
+        </div>
+      ))}
+      <button type="button" className="btn btn--sm btn--ghost" onClick={onAdd}>+ {label} 추가</button>
+    </div>
+  )
+}
+
+
+function AllowRow({ name, unit, days, rate, ratio, claim, card, onDays, onRate, onRatio, onCard }) {
+  return (
+    <div className="row allowrow">
+      <span className="allowrow__name">{name}</span>
+      <div className="inputgroup">
+        <input className="input input--num" inputMode="decimal"
+          value={days === undefined || days === null ? '' : days}
+          onChange={(e) => onDays(e.target.value.replace(/[^0-9.]/g, ''))} />
+        <span className="inputgroup__unit">{unit}</span>
+      </div>
+      <div className="inputgroup">
+        <input className="input input--num" inputMode="numeric"
+          value={rate === 0 ? '0' : rate === '' ? '' : Number(rate || 0).toLocaleString('ko-KR')}
+          onChange={(e) => onRate(num(e.target.value))} />
+        <span className="inputgroup__unit">원</span>
+      </div>
+      <select className="select" value={ratio || '1/1'} onChange={(e) => onRatio(e.target.value)}>
+        {RATIOS.map((r) => <option key={r.v} value={r.v}>{r.t}</option>)}
+      </select>
+      <div className="inputgroup">
+        <input className="input input--num" readOnly value={won(claim)} />
+        <span className="inputgroup__unit">원</span>
+      </div>
+      <button type="button"
+        className={'chk' + (card ? ' chk--on' : '')}
+        title="법인카드 일괄결제 — 청구액 0원 처리"
+        onClick={() => onCard(!card)}>{card ? '카드' : '개인'}</button>
+    </div>
+  )
+}
+
+function Fares({ items, meta, onAdd, onSet, onDel, onAuto }) {
+  const rows = items || []
+  return (
+    <div className="stack">
+      <div className="rowhead legshead">
+        <span />
+        <span>일자</span>
+        <span>교통편</span>
+        <span>출발지</span>
+        <span>도착지</span>
+        <span>등급</span>
+        <span>금액</span>
+        <span>카드</span>
+        <span />
+      </div>
+      <div className="rows">
+        {rows.map((it, i) => (
+          <div className="row legrow" key={i}>
+            <span className="row__n">{i + 1}</span>
+            <input className="input" type="date" value={it.date || ''}
+              onChange={(e) => onSet(i, 'date', e.target.value)} />
+            <input className="input" placeholder={meta.modePh || '예) 철도(KTX)'} value={it.mode || ''}
+              onChange={(e) => onSet(i, 'mode', e.target.value)} />
+            <input className="input" placeholder="출발" value={it.from || ''}
+              onChange={(e) => onSet(i, 'from', e.target.value)} />
+            <input className="input" placeholder="도착" value={it.to || ''}
+              onChange={(e) => onSet(i, 'to', e.target.value)} />
+            <input className="input" placeholder="일반" value={it.grade || ''}
+              onChange={(e) => onSet(i, 'grade', e.target.value)} />
+            <div className="inputgroup">
+              <input className="input input--num" inputMode="numeric"
+                value={it.amount === 0 || it.amount ? Number(num(it.amount)).toLocaleString('ko-KR') : ''}
+                onChange={(e) => onSet(i, 'amount', num(e.target.value))} />
+              <span className="inputgroup__unit">원</span>
+            </div>
+            <button type="button" className={'chk' + (it.card ? ' chk--on' : '')}
+              title="법인카드 결제 — 청구액에서 제외"
+              onClick={() => onSet(i, 'card', !it.card)}>{it.card ? '카드' : '개인'}</button>
+            <button type="button" className="row__del" onClick={() => onDel(i)}>×</button>
+          </div>
+        ))}
+      </div>
+      <div className="inline">
+        <button type="button" className="btn btn--sm btn--ghost" onClick={onAdd}>+ 운임 내역 추가</button>
+        <button type="button" className="btn btn--sm" onClick={onAuto}>출발지 → 목적지 자동 채우기</button>
+      </div>
+      <Note>
+        신청서의 <strong>운임 ⒟</strong> 표에 이 내역이 그대로 들어갑니다.
+        {' '}왕복이면 자동 채우기를 누르면 가는 편 · 오는 편 두 줄이 만들어집니다.
+        {' '}<strong>카드</strong>로 바꾼 줄은 금액이 기재되되 청구액에서는 제외됩니다.
+      </Note>
+    </div>
+  )
+}
+
+function distLabel(src) {
+  if (src === 'saved') return '저장된 확정 거리'
+  if (src === 'api') return '지도 API 조회'
+  if (src === 'estimate') return '좌표표 자동 추정'
+  return '직접 입력'
+}
+
 const STEPS = [
   { id: 'basic', label: '기본정보', hint: '출장자 · 동행자' },
   { id: 'trip', label: '출장정보', hint: '일정 · 목적지' },
-  { id: 'car', label: '교통 · 차량', hint: '거리 · 유류비' },
+  { id: 'car', label: '교통 · 운임', hint: '수단별 입력' },
   { id: 'allow', label: '여비 항목', hint: '일비 · 식비 · 숙박' },
   { id: 'receipt', label: '증빙 첨부', hint: '영수증 파일' },
   { id: 'report', label: '출장보고서', hint: '참고자료 기반' },
@@ -159,7 +288,6 @@ const STEPS = [
 ]
 
 const RANKS = ['장학관', '장학사', '교육연구관', '교육연구사', '사무관', '주사', '주사보', '교사', '기타']
-const TRANSPORTS = ['자가용', '공용차량', '철도', '버스', '항공', '선박', '택시', '기타']
 
 /* ============================================================
    App
@@ -171,6 +299,7 @@ export default function App() {
   const [theme, setTheme] = useState(() => loadPrefs().theme || 'light')
   const [routes, setRoutes] = useState(loadRoutes)
   const [people, setPeople] = useState(loadPeople)
+  const [rates, setRates] = useState(loadRates)
   const [toasts, setToasts] = useState([])
   const [busy, setBusy] = useState('')
   const fileRef = useRef(null)
@@ -193,15 +322,43 @@ export default function App() {
 
   const set = useCallback((group, key) => (v) => up(group, { [key]: v }), [up])
 
-  /* ---------- distance ---------- */
+  /* ---------- 거리 자동 입력 ----------
+     우선순위 : 저장된 확정 거리 → 지역 좌표표 추정 → 직접 입력 */
 
-  const tryLookup = useCallback((origin, dest) => {
-    const km = lookupRoute(origin, dest)
-    if (km !== null && km > 0) {
-      up('car', { distance: km })
-      toast('저장된 거리 ' + km + 'km 를 불러왔습니다.')
+  const lastPair = useRef('')
+
+  const resolveDistance = useCallback((origin, dest, silent) => {
+    const a = String(origin || '').trim()
+    const b = String(dest || '').trim()
+    if (!a || !b) return
+    const saved = lookupRoute(a, b)
+    if (saved !== null && saved > 0) {
+      up('car', { distance: saved, distSource: 'saved' })
+      if (!silent) toast('저장된 경로 거리 ' + saved + 'km 를 적용했습니다.')
+      return
     }
+    const est = estimateDistance(a, b)
+    if (est && est.km > 0) {
+      up('car', { distance: est.km, distSource: 'estimate' })
+      if (!silent) toast('거리 ' + est.km + 'km 자동 산출 · ' + est.from + ' → ' + est.to + ' 추정')
+      return
+    }
+    up('car', { distSource: 'manual' })
+    if (silent) return
+    if (est && est.sameArea) toast('같은 지역입니다. 거리를 직접 입력하세요.', 'err')
+    else toast('지역을 인식하지 못했습니다. 거리를 입력하고 저장하면 다음부터 자동 적용됩니다.', 'err')
   }, [up, toast])
+
+  /* 출발지 · 목적지가 모두 채워지면 자동 산출 (같은 조합은 한 번만) */
+  useEffect(() => {
+    const a = String(s.trip.origin || '').trim()
+    const b = String(s.trip.dest || '').trim()
+    if (!a || !b) return
+    const key = a + '\u2192' + b
+    if (lastPair.current === key) return
+    lastPair.current = key
+    resolveDistance(a, b, false)
+  }, [s.trip.origin, s.trip.dest, resolveDistance])
 
   async function apiDistance() {
     if (!s.car.apiKey) { toast('API 키를 입력하세요.', 'err'); return }
@@ -209,9 +366,11 @@ export default function App() {
     setBusy('api')
     try {
       const r = await fetchDistanceKakao(s.car.apiKey, s.trip.origin, s.trip.dest)
-      up('car', { distance: r.km, toll: r.toll || num(s.car.toll) })
-      setRoutes(saveRoute(s.trip.origin, s.trip.dest, r.km) ? loadRoutes() : routes)
-      toast('경로 조회 완료 · ' + r.km + 'km, 약 ' + r.minutes + '분')
+      up('car', { distance: r.km, distSource: 'api' })
+      saveRoute(s.trip.origin, s.trip.dest, r.km)
+      setRoutes(loadRoutes())
+      toast('경로 조회 완료 · ' + r.km + 'km, 약 ' + r.minutes + '분' +
+        (r.toll ? ' / 조회된 통행료 ' + won(r.toll) + '원 (참고용)' : ''))
     } catch (e) {
       toast('조회 실패: ' + e.message + ' (브라우저 CORS 제한일 수 있습니다)', 'err')
     }
@@ -224,7 +383,189 @@ export default function App() {
     }
     saveRoute(s.trip.origin, s.trip.dest, num(s.car.distance))
     setRoutes(loadRoutes())
-    toast('경로 거리를 이 컴퓨터에 저장했습니다.')
+    up('car', { distSource: 'saved' })
+    toast('이 경로 거리를 확정값으로 저장했습니다. 다음부터 자동 적용됩니다.')
+  }
+
+  /* ---------- 단가 자동 입력 ---------- */
+
+  function applyCar(carType) {
+    const pre = carPreset(rates, carType)
+    if (!pre) { up('car', { carType: carType }); return }
+    up('car', {
+      carType: pre.carType, fuelType: pre.fuelType,
+      fuelPrice: pre.fuelPrice, efficiency: pre.efficiency, baseDate: pre.baseDate,
+    })
+    toast(carType + ' 기준단가 적용 · ' + pre.fuelType + ' ' + pre.fuelPrice + '원/L, 연비 ' + pre.efficiency + 'km/L')
+  }
+
+  function patchRates(patch) {
+    const next = Object.assign({}, rates, patch)
+    setRates(next)
+    saveRates(next)
+  }
+
+  function setFuelRate(type, v) {
+    const fuel = Object.assign({}, rates.fuel)
+    fuel[type] = { v: num(v), src: 'user' }
+    patchRates({ fuel: fuel })
+  }
+
+  function setEffRate(type, v) {
+    const car = Object.assign({}, rates.car)
+    car[type] = Object.assign({}, car[type], { eff: num(v), src: 'user' })
+    patchRates({ car: car })
+  }
+
+  function restoreRates() {
+    setRates(resetRates())
+    toast('기준단가를 초기값으로 되돌렸습니다.')
+  }
+
+  /* 차종 기본단가는 최초 1회 자동 적용 */
+  useEffect(() => {
+    if (s.car.baseDate) return
+    const pre = carPreset(rates, s.car.carType)
+    if (pre) {
+      up('car', {
+        fuelType: pre.fuelType, fuelPrice: pre.fuelPrice,
+        efficiency: pre.efficiency, baseDate: pre.baseDate,
+      })
+    }
+  }, [s.car.baseDate, s.car.carType, rates, up])
+
+  /* 출장 일시 → 일비 · 식비 일수 · 숙박일 자동 */
+  useEffect(() => {
+    if (!s.allow.autoDays) return
+    const d = autoDays(s.trip.startAt, s.trip.endAt)
+    if (!d) return
+    up('allow', { dailyDays: d.days, mealDays: d.days, lodgeNights: d.nights })
+  }, [s.trip.startAt, s.trip.endAt, s.allow.autoDays, up])
+
+  /* 당일 출장이면 식비는 1식(1/3)이 통례 — 비율 자동 제안 */
+  useEffect(() => {
+    if (!s.allow.autoDays) return
+    const d = autoDays(s.trip.startAt, s.trip.endAt)
+    if (!d) return
+    if (d.sameDay && s.allow.mealRatio === '1/1') up('allow', { mealRatio: '1/3' })
+    if (!d.sameDay && s.allow.mealRatio === '1/3') up('allow', { mealRatio: '1/1' })
+  }, [s.trip.startAt, s.trip.endAt, s.allow.autoDays, s.allow.mealRatio, up])
+
+  /* 차량을 임차 · 제공받은 경우 일비 1/2 — 공용차량 선택 시 제안 */
+  useEffect(() => {
+    if (s.trip.transport === '공용차량' && s.allow.dailyRatio === '1/1') {
+      up('allow', { dailyRatio: '1/2', dailyNote: s.allow.dailyNote || '공용차량 이용 1/2 적용' })
+    }
+  }, [s.trip.transport, s.allow.dailyRatio, s.allow.dailyNote, up])
+
+  /* 목적지 → 숙박 상한 지역 · 정액 단가 자동 */
+  useEffect(() => {
+    if (!s.allow.autoRate) return
+    const area = lodgeAreaOf(s.trip.dest)
+    up('allow', {
+      lodgeArea: area,
+      lodgeRate: rates.lodge[area],
+      dailyRate: rates.daily,
+      mealRate: rates.meal,
+    })
+  }, [s.trip.dest, s.allow.autoRate, rates, up])
+
+  /* ---------- 교통수단별 입력 분기 ---------- */
+
+  const kind = transportKind(s.trip.transport)
+  const meta = transportMeta(s.trip.transport)
+  const showCarCards = kind === 'car' || kind === 'mixed'
+  const showDistance = showCarCards || kind === 'meter'
+  const showFareCard = kind !== 'car'
+
+  const setTransport = useCallback((v) => {
+    setS((pv) => {
+      const next = Object.assign({}, pv, { trip: Object.assign({}, pv.trip, { transport: v }) })
+      const k = transportKind(v)
+      if (k !== 'car' && !(next.fare.items || []).length) {
+        const d1 = String(pv.trip.startAt || '').slice(0, 10)
+        const d2 = String(pv.trip.endAt || '').slice(0, 10) || d1
+        const grade = k === 'ticket' ? '일반' : ''
+        const rows = [{
+          date: d1, mode: v, from: pv.trip.origin || '', to: pv.trip.dest || '',
+          grade: grade, amount: '', note: '', card: false,
+        }]
+        if (pv.trip.roundTrip) {
+          rows.push({
+            date: d2, mode: v, from: pv.trip.dest || '', to: pv.trip.origin || '',
+            grade: grade, amount: '', note: '', card: false,
+          })
+        }
+        next.fare = Object.assign({}, next.fare, { items: rows })
+      }
+      return next
+    })
+  }, [])
+
+  /* ---------- 대중교통 · 기타 운임 내역 ---------- */
+
+  function fareAdd() {
+    setS((pv) => Object.assign({}, pv, {
+      fare: Object.assign({}, pv.fare, {
+        items: (pv.fare.items || []).concat([{
+          date: dateOnly(pv.trip.startAt), mode: pv.trip.transport || '',
+          from: '', to: '', grade: '', amount: '', note: '', card: false,
+        }]),
+      }),
+    }))
+  }
+  function fareSet(i, field, v) {
+    setS((pv) => {
+      const list = (pv.fare.items || []).slice()
+      list[i] = Object.assign({}, list[i], { [field]: v })
+      return Object.assign({}, pv, { fare: Object.assign({}, pv.fare, { items: list }) })
+    })
+  }
+  function fareDel(i) {
+    setS((pv) => Object.assign({}, pv, {
+      fare: Object.assign({}, pv.fare, {
+        items: (pv.fare.items || []).filter((_, k) => k !== i),
+      }),
+    }))
+  }
+  function fareAuto() {
+    const from = String(s.trip.origin || '').trim()
+    const to = String(s.trip.dest || '').trim()
+    if (!from || !to) { toast('출장정보에 출발지와 목적지를 먼저 입력하세요.', 'warn'); return }
+    const d1 = dateOnly(s.trip.startAt)
+    const d2 = dateOnly(s.trip.endAt) || d1
+    const mode = s.trip.transport || ''
+    const grade = kind === 'ticket' ? '일반' : ''
+    const rows = [{ date: d1, mode: mode, from: from, to: to, grade: grade, amount: '', note: '', card: false }]
+    if (s.trip.roundTrip) {
+      rows.push({ date: d2, mode: mode, from: to, to: from, grade: grade, amount: '', note: '', card: false })
+    }
+    setS((pv) => Object.assign({}, pv, {
+      fare: Object.assign({}, pv.fare, { items: (pv.fare.items || []).concat(rows) }),
+    }))
+    toast(s.trip.roundTrip ? '가는 편 · 오는 편 2줄을 추가했습니다. 금액을 입력하세요.' : '구간을 추가했습니다. 금액을 입력하세요.')
+  }
+
+  /* ---------- 통행료 · 주차료 : 영수증 건별 (자동 입력 안 함) ---------- */
+
+  function itemAdd(key) {
+    setS((pv) => {
+      const list = (pv.car[key] || []).concat([{ label: '', amount: '' }])
+      return Object.assign({}, pv, { car: Object.assign({}, pv.car, { [key]: list }) })
+    })
+  }
+  function itemSet(key, i, field, v) {
+    setS((pv) => {
+      const list = (pv.car[key] || []).slice()
+      list[i] = Object.assign({}, list[i], { [field]: v })
+      return Object.assign({}, pv, { car: Object.assign({}, pv.car, { [key]: list }) })
+    })
+  }
+  function itemDel(key, i) {
+    setS((pv) => {
+      const list = (pv.car[key] || []).filter((_, k) => k !== i)
+      return Object.assign({}, pv, { car: Object.assign({}, pv.car, { [key]: list }) })
+    })
   }
 
   /* ---------- companions ---------- */
@@ -317,10 +658,19 @@ export default function App() {
 
   /* ---------- step completion ---------- */
 
+  const placeOptions = useMemo(() => {
+    const seen = {}
+    Object.keys(routes).forEach((k) => {
+      k.split(' \u2192 ').forEach((x) => { if (x) seen[x] = 1 })
+    })
+    PLACE_NAMES.forEach((x) => { seen[x] = 1 })
+    return Object.keys(seen)
+  }, [routes])
+
   const done = {
     basic: !!(s.basic.name && s.basic.dept),
     trip: !!(s.trip.startAt && s.trip.dest),
-    car: c.isCar ? num(s.car.distance) > 0 : num(s.fare.publicFare) > 0,
+    car: c.transport > 0,
     allow: c.gross > 0,
     receipt: (s.receipts || []).length > 0,
     report: !!(s.report.main || s.report.result),
@@ -332,8 +682,8 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <span className="brand__mark">여비</span>
-          <span className="brand__name">출장 여비정산 · 문서생성기</span>
-          <span className="brand__ver">v3.0</span>
+          <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
+          <span className="brand__ver">v6.0</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -364,7 +714,7 @@ export default function App() {
                 <span className="step__n">{done[st.id] ? '✓' : i + 1}</span>
                 <span>
                   <span className="step__label">{st.label}</span>
-                  <span className="step__hint">{st.hint}</span>
+                  <span className="step__hint">{i === 2 ? meta.step : st.hint}</span>
                 </span>
               </button>
             ))}
@@ -393,11 +743,11 @@ export default function App() {
             <>
               <Card title="출장자 정보" sub="정산 신청인">
                 <div className="grid">
-                  <Field label="소속 기관" span={6} required>
-                    <Text value={s.basic.org} onChange={set('basic', 'org')} placeholder="예) 부산광역시교육청" />
+                  <Field label="소 속" span={6} required hint="과 · 부 단위">
+                    <Text value={s.basic.org} onChange={set('basic', 'org')} placeholder="예) 인성체육급식과" />
                   </Field>
-                  <Field label="부서 · 팀" span={6} required>
-                    <Text value={s.basic.dept} onChange={set('basic', 'dept')} placeholder="예) 체육건강과" />
+                  <Field label="팀 명" span={6} hint="별지 제3호서식의 '팀 명' 칸">
+                    <Text value={s.basic.dept} onChange={set('basic', 'dept')} placeholder="예) 학교체육팀" />
                   </Field>
                   <Field label="직급 · 직위" span={4}>
                     <Text value={s.basic.rank} onChange={set('basic', 'rank')} placeholder="직급" list="ranks" />
@@ -409,8 +759,10 @@ export default function App() {
                   <Field label="작성일" span={4}>
                     <Text type="date" value={s.basic.applyDate} onChange={set('basic', 'applyDate')} />
                   </Field>
-                  <Field label="여비 구분" span={6} hint="기관 여비 규정상 등급">
-                    <Select value={s.basic.grade} onChange={set('basic', 'grade')} options={['제1호', '제2호', '제3호', '해당없음']} />
+                  <Field label="여비 지급구분" span={6}
+                    hint="「공무원여비규정」 별표 2의 여비 지급구분. 모르면 제2호(일반)로 두면 됩니다.">
+                    <Select value={s.basic.grade} onChange={set('basic', 'grade')}
+                      options={['제1호 (차관급 이상)', '제2호 (일반 공무원)', '해당없음']} />
                   </Field>
                 </div>
               </Card>
@@ -480,27 +832,25 @@ export default function App() {
                 <Field label="도착 일시" span={6}>
                   <Text type="datetime-local" value={s.trip.endAt} onChange={set('trip', 'endAt')} />
                 </Field>
-                <Field label="출발지" span={5} required>
+                <Field label="출발지" span={5} required hint="지역명이 들어가면 거리가 자동 산출됩니다.">
                   <Text value={s.trip.origin} onChange={set('trip', 'origin')}
-                    placeholder="예) 부산광역시교육청" list="routeFrom" />
+                    placeholder="예) 부산광역시교육청" list="placeBook" />
                 </Field>
-                <Field label="목적지" span={5} required hint="저장된 경로면 거리가 자동 입력됩니다.">
-                  <input className="input" value={s.trip.dest} list="routeTo"
-                    placeholder="예) 울산교육연수원"
-                    onChange={(e) => up('trip', { dest: e.target.value })}
-                    onBlur={(e) => tryLookup(s.trip.origin, e.target.value)} />
+                <Field label="목적지" span={5} required
+                  hint={num(s.car.distance) > 0
+                    ? '거리 자동 적용 · 편도 ' + num(s.car.distance) + 'km (' + distLabel(s.car.distSource) + ')'
+                    : '출발지 · 목적지를 채우면 거리가 자동 입력됩니다.'}>
+                  <Text value={s.trip.dest} onChange={set('trip', 'dest')}
+                    placeholder="예) 울산교육연수원" list="placeBook" />
                 </Field>
                 <Field label="구분" span={2}>
                   <Select value={s.trip.area} onChange={set('trip', 'area')} options={['관외', '관내']} />
                 </Field>
-                <datalist id="routeFrom">
-                  {Object.keys(routes).map((k) => <option key={k} value={k.split(' \u2192 ')[0]} />)}
+                <datalist id="placeBook">
+                  {placeOptions.map((k) => <option key={k} value={k} />)}
                 </datalist>
-                <datalist id="routeTo">
-                  {Object.keys(routes).map((k) => <option key={k} value={k.split(' \u2192 ')[1]} />)}
-                </datalist>
-                <Field label="교통수단" span={4}>
-                  <Select value={s.trip.transport} onChange={set('trip', 'transport')} options={TRANSPORTS} />
+                <Field label="교통수단" span={4} hint="다음 단계 입력 항목이 이 선택에 따라 바뀝니다.">
+                  <Select value={s.trip.transport} onChange={setTransport} options={TRANSPORTS} />
                 </Field>
                 <div className="field c8" style={{ justifyContent: 'end' }}>
                   <label className="label">왕복 여부</label>
@@ -523,23 +873,100 @@ export default function App() {
 
           {step === 2 ? (
             <>
-              <Card title="거리 산정 방식" sub={s.car.useApi ? '지도 API 사용' : '외부 전송 없음'}>
+              <Card
+                title="교통수단"
+                sub={meta.step}
+                right={<span className="badge">{s.trip.transport}</span>}
+              >
                 <div className="stack">
-                  <div className="inline">
-                    <Seg
-                      value={s.car.useApi ? 'api' : 'local'}
-                      onChange={(v) => up('car', { useApi: v === 'api' })}
-                      options={[{ v: 'local', t: '로컬 거리표 · 직접 입력' }, { v: 'api', t: '지도 API 자동 조회' }]}
-                    />
-                    {s.car.useApi
-                      ? <span className="badge badge--warn">외부 전송 발생</span>
-                      : <span className="badge badge--ok">완전 로컬</span>}
+                  <div className="grid">
+                    <Field label="교통수단" span={5} hint="선택에 따라 아래 입력 항목이 바뀝니다.">
+                      <Select value={s.trip.transport} onChange={setTransport} options={TRANSPORTS} />
+                    </Field>
+                    <div className="field c3">
+                      <label className="label">왕복 여부</label>
+                      <div style={{ height: 38, display: 'flex', alignItems: 'center' }}>
+                        <Switch checked={s.trip.roundTrip}
+                          onChange={(v) => up('trip', { roundTrip: v })}
+                          text={s.trip.roundTrip ? '왕복' : '편도'} />
+                      </div>
+                    </div>
+                    <Field label="정산 반영 운임" span={4} hint="이 수단으로 산정된 금액">
+                      <div className="inputgroup">
+                        <input className="input input--num" readOnly value={won(c.transport)} />
+                        <span className="inputgroup__unit">원</span>
+                      </div>
+                    </Field>
                   </div>
+                  <Note kind="accent">{meta.desc}</Note>
+                </div>
+              </Card>
+
+              {showDistance ? (
+              <Card
+                title={showCarCards ? '거리 · 자동 산출' : '거리 · 자동 산출 (참고용)'}
+                sub={num(s.car.distance) > 0 ? distLabel(s.car.distSource) : '출발지 · 목적지 입력 대기'}
+                right={<span className={'badge ' + (s.car.useApi ? 'badge--warn' : 'badge--ok')}>
+                  {s.car.useApi ? '외부 전송 발생' : '완전 로컬'}
+                </span>}
+              >
+                <div className="stack">
+                  <div className="grid">
+                    <Field label="출발지" span={4}>
+                      <Text value={s.trip.origin} onChange={set('trip', 'origin')} list="placeBook"
+                        placeholder="예) 부산광역시교육청" />
+                    </Field>
+                    <Field label="목적지" span={4}>
+                      <Text value={s.trip.dest} onChange={set('trip', 'dest')} list="placeBook"
+                        placeholder="예) 대전 동구 태전로" />
+                    </Field>
+                    <div className="field c4">
+                      <label className="label">다시 산출</label>
+                      <button type="button" className="btn"
+                        onClick={() => resolveDistance(s.trip.origin, s.trip.dest, false)}>
+                        거리 자동 산출
+                      </button>
+                    </div>
+
+                    <Field label="편도 거리" span={4} required
+                      hint={s.car.distSource === 'estimate' ? '추정값 · 확인 후 수정' : null}>
+                      <Decimal value={s.car.distance}
+                        onChange={(v) => up('car', { distance: v, distSource: 'manual' })} unit="km" />
+                    </Field>
+                    <Field label="총 운행거리" span={4} hint={s.trip.roundTrip ? '왕복 적용' : '편도'}>
+                      <div className="inputgroup">
+                        <input className="input input--num" readOnly value={c.dist} />
+                        <span className="inputgroup__unit">km</span>
+                      </div>
+                    </Field>
+                    <div className="field c4">
+                      <label className="label">확정값 저장</label>
+                      <button type="button" className="btn" onClick={keepRoute}>이 경로 거리 저장</button>
+                    </div>
+                  </div>
+
+                  <Note kind={s.car.distSource === 'estimate' ? 'warn' : 'accent'}>
+                    {s.car.distSource === 'saved'
+                      ? '이전에 저장한 확정 거리를 그대로 적용했습니다.'
+                      : s.car.distSource === 'estimate'
+                        ? '내장 지역 좌표표로 계산한 추정 거리입니다. 실제 주행거리와 차이가 있을 수 있으니 확인 후 “이 경로 거리 저장”을 누르면, 다음부터는 저장한 값이 먼저 쓰입니다.'
+                        : s.car.distSource === 'api'
+                          ? '지도 API가 조회한 도로거리입니다.'
+                          : '출발지 · 목적지에 지역명(시 · 군 · 구)이 들어가면 거리가 자동으로 채워집니다. 인식되지 않으면 거리를 직접 입력하고 저장해 두세요.'}
+                  </Note>
+
+                  <div className="divider" />
+
+                  <Seg
+                    value={s.car.useApi ? 'api' : 'local'}
+                    onChange={(v) => up('car', { useApi: v === 'api' })}
+                    options={[{ v: 'local', t: '내장 계산 (API 미사용)' }, { v: 'api', t: '지도 API 사용' }]}
+                  />
 
                   {s.car.useApi ? (
                     <>
                       <Note kind="warn">
-                        <strong>지도 API를 사용하면 출발지·목적지 문자열이 외부 지도 서비스로 전송됩니다.</strong>
+                        <strong>지도 API를 사용하면 출발지 · 목적지 문자열이 외부 지도 서비스로 전송됩니다.</strong>
                         {' '}API 키는 이 브라우저에만 저장되며 저장소(GitHub)에 올라가지 않습니다.
                         브라우저에서 직접 호출하므로 제공사 CORS 정책에 따라 차단될 수 있습니다.
                       </Note>
@@ -558,96 +985,236 @@ export default function App() {
                         </div>
                       </div>
                     </>
-                  ) : (
-                    <Note kind="accent">
-                      처음 가는 경로는 거리를 직접 입력하고 <strong>경로 거리 저장</strong>을 누르세요.
-                      다음부터 같은 출발지·목적지를 입력하면 거리가 자동으로 채워집니다.
-                    </Note>
-                  )}
-
-                  <div className="grid">
-                    <Field label="편도 거리" span={4} required>
-                      <Decimal value={s.car.distance} onChange={(v) => up('car', { distance: v })} unit="km" />
-                    </Field>
-                    <Field label="총 운행거리" span={4} hint={s.trip.roundTrip ? '왕복 적용' : '편도'}>
-                      <div className="inputgroup">
-                        <input className="input input--num" readOnly value={c.dist} />
-                        <span className="inputgroup__unit">km</span>
-                      </div>
-                    </Field>
-                    <div className="field c4">
-                      <label className="label">경로 저장</label>
-                      <button className="btn" onClick={keepRoute}>이 경로 거리 저장</button>
-                    </div>
-                  </div>
+                  ) : null}
                 </div>
               </Card>
+              ) : null}
 
-              <Card title="유류비 산정" sub={s.car.mode === 'unit' ? 'km당 단가' : '연비 기준'}>
+              {showCarCards ? (
+              <>
+              <Card
+                title="차량 · 단가 자동 적용"
+                sub={s.car.mode === 'unit' ? 'km당 단가' : '유가 ÷ 연비'}
+                right={<span className="badge">기준일 {s.car.baseDate || rates.baseDate}</span>}
+              >
                 <div className="stack">
+                  <div className="grid">
+                    <Field label="차종" span={5} hint="선택하면 유종 · 유가 · 연비가 자동 입력됩니다.">
+                      <Select value={s.car.carType} onChange={applyCar} options={CAR_TYPES} />
+                    </Field>
+                    <Field label="유종" span={3}>
+                      <Select value={s.car.fuelType}
+                        onChange={(v) => up('car', { fuelType: v, fuelPrice: rates.fuel[v] ? rates.fuel[v].v : num(s.car.fuelPrice) })}
+                        options={FUEL_TYPES} />
+                    </Field>
+                    <Field label="운전자" span={4} hint="산출내역에 기재됩니다.">
+                      <Text value={s.car.driver} onChange={set('car', 'driver')} placeholder="예) 본인" />
+                    </Field>
+                  </div>
+
                   <Seg
                     value={s.car.mode}
                     onChange={(v) => up('car', { mode: v })}
-                    options={[{ v: 'efficiency', t: '연비 × 유가' }, { v: 'unit', t: 'km당 단가' }]}
+                    options={[{ v: 'efficiency', t: '유가 ÷ 연비 (자동 단가)' }, { v: 'unit', t: 'km당 단가' }]}
                   />
+
                   <div className="grid">
                     {s.car.mode === 'unit' ? (
-                      <Field label="km당 단가" span={4}>
+                      <Field label="km당 단가" span={4} hint="기준단가표 값">
                         <Money value={num(s.car.unitRate)} onChange={(v) => up('car', { unitRate: v })} unit="원/km" />
                       </Field>
                     ) : (
                       <>
-                        <Field label="유가" span={4}>
+                        <Field label="유가" span={4} hint={'기준단가표 · ' + (s.car.fuelType || '')}>
                           <Money value={num(s.car.fuelPrice)} onChange={(v) => up('car', { fuelPrice: v })} unit="원/L" />
                         </Field>
-                        <Field label="연비" span={4}>
+                        <Field label="연비" span={4} hint="차종 기본 연비">
                           <Decimal value={s.car.efficiency} onChange={(v) => up('car', { efficiency: v })} unit="km/L" />
                         </Field>
                       </>
                     )}
-                    <Field label="산정 유류비" span={4}>
+                    <Field label="산정 연료비" span={4} hint="10원 단위 절사">
                       <div className="inputgroup">
                         <input className="input input--num" readOnly value={won(c.fuel)} />
                         <span className="inputgroup__unit">원</span>
                       </div>
                     </Field>
-                    <Field label="통행료" span={4}>
-                      <Money value={num(s.car.toll)} onChange={(v) => up('car', { toll: v })} />
-                    </Field>
-                    <Field label="주차료" span={4}>
-                      <Money value={num(s.car.parking)} onChange={(v) => up('car', { parking: v })} />
-                    </Field>
-                    <Field label="운임 합계" span={4}>
+                  </div>
+
+                  <div className="formula">
+                    {s.car.mode === 'unit'
+                      ? c.dist + 'km × ' + won(s.car.unitRate) + '원/km = ' + won(c.fuel) + '원'
+                      : num(s.car.distance) + 'km × ' + (s.trip.roundTrip ? 2 : 1) + ' × ' +
+                        won(s.car.fuelPrice) + '원 ÷ ' + num(s.car.efficiency) + ' = ' + won(c.fuel) + '원'}
+                  </div>
+                </div>
+              </Card>
+
+              <Card title="통행료 · 주차료" sub="영수증 금액을 직접 입력">
+                <div className="stack">
+                  <Note>
+                    통행료와 주차료는 실제 영수증 금액에 따라 달라지므로 <strong>자동 입력하지 않습니다.</strong>
+                    {' '}건별로 적으면 산출내역 문서에 세부 표로 들어갑니다.
+                  </Note>
+                  <div className="grid">
+                    <div className="field c6">
+                      <label className="label">통행료 내역</label>
+                      <Items
+                        items={s.car.tollItems}
+                        label="통행료"
+                        ph="예) 대동JC~서대구 영수증"
+                        onAdd={() => itemAdd('tollItems')}
+                        onSet={(i, f, v) => itemSet('tollItems', i, f, v)}
+                        onDel={(i) => itemDel('tollItems', i)}
+                      />
+                    </div>
+                    <div className="field c6">
+                      <label className="label">주차료 내역</label>
+                      <Items
+                        items={s.car.parkItems}
+                        label="주차료"
+                        ph="예) 연수원 주차장 3시간"
+                        onAdd={() => itemAdd('parkItems')}
+                        onSet={(i, f, v) => itemSet('parkItems', i, f, v)}
+                        onDel={(i) => itemDel('parkItems', i)}
+                      />
+                    </div>
+
+                    {(s.car.tollItems || []).length ? (
+                      <Field label="통행료 합계" span={4} hint="건별 합계">
+                        <div className="inputgroup">
+                          <input className="input input--num" readOnly value={won(c.toll)} />
+                          <span className="inputgroup__unit">원</span>
+                        </div>
+                      </Field>
+                    ) : (
+                      <Field label="통행료 합계" span={4} hint="건별 입력 없으면 총액만">
+                        <Money value={num(s.car.toll)} onChange={(v) => up('car', { toll: v })} />
+                      </Field>
+                    )}
+                    {(s.car.parkItems || []).length ? (
+                      <Field label="주차료 합계" span={4} hint="건별 합계">
+                        <div className="inputgroup">
+                          <input className="input input--num" readOnly value={won(c.parking)} />
+                          <span className="inputgroup__unit">원</span>
+                        </div>
+                      </Field>
+                    ) : (
+                      <Field label="주차료 합계" span={4} hint="건별 입력 없으면 총액만">
+                        <Money value={num(s.car.parking)} onChange={(v) => up('car', { parking: v })} />
+                      </Field>
+                    )}
+                    <Field label="차량 운임비 합계" span={4} hint="연료비 + 통행료 + 주차료">
                       <div className="inputgroup">
                         <input className="input input--num" readOnly value={won(c.carTotal)} />
                         <span className="inputgroup__unit">원</span>
                       </div>
                     </Field>
+                    <div className="field c8">
+                      <label className="label">법인카드 결제</label>
+                      <div style={{ height: 38, display: 'flex', alignItems: 'center' }}>
+                        <Switch checked={!!s.car.card} onChange={(v) => up('car', { card: v })}
+                          text={s.car.card ? '법인카드 일괄결제 — 청구액 0원' : '개인 지출 — 청구액에 포함'} />
+                      </div>
+                    </div>
                   </div>
-                  {!c.isCar ? (
+                  {kind === 'mixed' ? (
                     <Note>
-                      현재 교통수단이 <strong>{s.trip.transport}</strong> 이므로 정산에는 아래 대중교통 운임이 반영됩니다.
-                      차량 항목은 운임비 산출내역 문서 작성용으로만 쓰입니다.
+                      교통수단이 <strong>자가용+대중교통</strong> 이므로, 아래 대중교통 운임과 합산해 정산됩니다.
                     </Note>
                   ) : null}
                 </div>
               </Card>
+              </>
+              ) : null}
 
-              {!c.isCar ? (
-                <Card title="대중교통 운임" sub="철도 · 버스 · 항공 등">
-                  <div className="grid">
-                    <Field label="운임 합계" span={4}>
-                      <Money value={num(s.fare.publicFare)} onChange={(v) => up('fare', { publicFare: v })} />
-                    </Field>
-                    <Field label="산출 메모" span={8} hint="정산서 운임 산출내역에 기재됩니다.">
-                      <Text value={s.fare.fareNote} onChange={set('fare', 'fareNote')}
-                        placeholder="예) KTX 부산↔서울 왕복 2매, 59,800원 × 2" />
-                    </Field>
+              {showFareCard ? (
+                <Card
+                  title={meta.step}
+                  sub={s.trip.transport + ' · 영수증 기준'}
+                  right={<span className="badge badge--ok">완전 로컬</span>}
+                >
+                  <div className="stack">
+                    <Note>
+                      {s.trip.transport} 은 거리 · 유가 · 연비로 산정하지 않습니다.
+                      {' '}영수증에 적힌 금액을 구간별로 입력하세요.
+                    </Note>
+                    <Fares
+                      items={s.fare.items}
+                      meta={meta}
+                      onAdd={fareAdd}
+                      onSet={fareSet}
+                      onDel={fareDel}
+                      onAuto={fareAuto}
+                    />
+                    <div className="divider" />
+                    <div className="grid">
+                      {(s.fare.items || []).length ? (
+                        <>
+                          <Field label="청구 운임 합계" span={4} hint="개인 지출분 합계">
+                            <div className="inputgroup">
+                              <input className="input input--num" readOnly value={won(c.publicFare)} />
+                              <span className="inputgroup__unit">원</span>
+                            </div>
+                          </Field>
+                          <Field label="법인카드 결제분" span={4} hint="기재되되 청구액 제외">
+                            <div className="inputgroup">
+                              <input className="input input--num" readOnly value={won(c.publicFareCard)} />
+                              <span className="inputgroup__unit">원</span>
+                            </div>
+                          </Field>
+                        </>
+                      ) : (
+                        <Field label="운임 합계" span={4} hint="내역을 적지 않으면 총액만" required>
+                          <Money value={num(s.fare.publicFare)} onChange={(v) => up('fare', { publicFare: v })} />
+                        </Field>
+                      )}
+                      <Field label="산출 근거 메모" span={(s.fare.items || []).length ? 4 : 8} hint="산출내역 문서에 들어갑니다.">
+                        <Text value={s.fare.fareNote} onChange={set('fare', 'fareNote')}
+                          placeholder={meta.ph || '예) KTX 부산↔서울 일반실 왕복 2매'} />
+                      </Field>
+                    </div>
                   </div>
                 </Card>
               ) : null}
 
-              {Object.keys(routes).length ? (
+              {showCarCards ? (
+              <Card
+                title="기준단가표"
+                sub="자동 입력에 쓰이는 값 · 이 컴퓨터에만 저장"
+                right={<button className="btn btn--sm btn--ghost" onClick={restoreRates}>초기값 복원</button>}
+              >
+                <div className="grid">
+                  <Field label="기준일" span={4} hint="유가 적용 기준일">
+                    <Text type="date" value={rates.baseDate} onChange={(v) => patchRates({ baseDate: v })} />
+                  </Field>
+                  <Field label="km당 단가" span={4}>
+                    <Money value={num(rates.unitRate)} onChange={(v) => patchRates({ unitRate: num(v) })} unit="원/km" />
+                  </Field>
+                  <Field label="일비 단가" span={4}>
+                    <Money value={num(rates.daily)} onChange={(v) => patchRates({ daily: num(v) })} />
+                  </Field>
+
+                  <div className="c12"><div className="subhead">유종별 유가</div></div>
+                  {FUEL_TYPES.map((f) => (
+                    <Field key={f} label={f} span={4}
+                      hint={rates.fuel[f].src === 'verified' ? '첨부 산출내역 값' : rates.fuel[f].src === 'user' ? '직접 수정' : '참고 기본값'}>
+                      <Decimal value={rates.fuel[f].v} onChange={(v) => setFuelRate(f, v)} unit="원/L" />
+                    </Field>
+                  ))}
+
+                  <div className="c12"><div className="subhead">차종별 연비</div></div>
+                  {CAR_TYPES.map((k) => (
+                    <Field key={k} label={k} span={4}
+                      hint={rates.car[k].src === 'verified' ? '첨부 산출내역 값' : rates.car[k].src === 'user' ? '직접 수정' : '참고 기본값'}>
+                      <Decimal value={rates.car[k].eff} onChange={(v) => setEffRate(k, v)} unit="km/L" />
+                    </Field>
+                  ))}
+                </div>
+              </Card>
+              ) : null}
+
+              {showDistance && Object.keys(routes).length ? (
                 <Card title="저장된 경로 거리" sub={Object.keys(routes).length + '건 · 이 컴퓨터에만 저장'}>
                   <div className="rows">
                     {Object.keys(routes).slice(0, 12).map((k) => (
@@ -664,40 +1231,137 @@ export default function App() {
           ) : null}
 
           {step === 3 ? (
-            <Card title="여비 항목" sub="일비 · 식비 · 숙박비 · 공제">
-              <div className="grid">
-                <div className="c12"><div className="subhead">정액 여비</div></div>
-                <Field label="일비 단가" span={4}><Money value={num(s.allow.dailyRate)} onChange={(v) => up('allow', { dailyRate: v })} /></Field>
-                <Field label="일수" span={4}><Decimal value={s.allow.dailyDays} onChange={(v) => up('allow', { dailyDays: v })} unit="일" /></Field>
-                <Field label="일비 합계" span={4}>
-                  <div className="inputgroup"><input className="input input--num" readOnly value={won(c.daily)} /><span className="inputgroup__unit">원</span></div>
-                </Field>
+            <>
+              <Card title="자동 입력 설정" sub="출장 일시 · 목적지 기준">
+                <div className="stack">
+                  <div className="switches">
+                    <Switch checked={s.allow.autoDays} onChange={(v) => up('allow', { autoDays: v })}
+                      text="출장 일시로 일비 · 식비 일수와 숙박일 자동 산출" />
+                    <Switch checked={s.allow.autoRate} onChange={(v) => up('allow', { autoRate: v })}
+                      text="기준단가표로 일비 · 식비 · 숙박비 단가 자동 적용" />
+                    <Switch checked={s.allow.appliedRateCol} onChange={(v) => up('allow', { appliedRateCol: v })}
+                      text="신청서 '단가' 칸에 감액 적용 후 단가를 적기" />
+                  </div>
+                  <Note kind="accent">
+                    {autoDays(s.trip.startAt, s.trip.endAt)
+                      ? '출장 ' + autoDays(s.trip.startAt, s.trip.endAt).days + '일 · ' +
+                        autoDays(s.trip.startAt, s.trip.endAt).nights + '박 으로 계산했습니다. 숙박 상한 지역은 ' +
+                        s.allow.lodgeArea + ' (' + won(rates.lodge[s.allow.lodgeArea]) + '원) 으로 판정했습니다.'
+                      : '출장정보 단계에서 출발 일시를 입력하면 일수가 자동 계산됩니다.'}
+                    {' '}식사 제공 등으로 빼야 할 날이 있으면 아래에서 일수나 감액 비율을 고치면 됩니다.
+                  </Note>
+                </div>
+              </Card>
 
-                <Field label="식비 단가" span={4}><Money value={num(s.allow.mealRate)} onChange={(v) => up('allow', { mealRate: v })} /></Field>
-                <Field label="일수" span={4}><Decimal value={s.allow.mealDays} onChange={(v) => up('allow', { mealDays: v })} unit="일" /></Field>
-                <Field label="식비 합계" span={4}>
-                  <div className="inputgroup"><input className="input input--num" readOnly value={won(c.meal)} /><span className="inputgroup__unit">원</span></div>
-                </Field>
+              <Card title="정액 여비" sub="별지 제3호서식 ⒜ 숙박비 · ⒝ 식비 · ⒞ 일비">
+                <div className="stack">
+                  <div className="rowhead allowhead">
+                    <span>구 분</span>
+                    <span>지급일수</span>
+                    <span>단가</span>
+                    <span>감액</span>
+                    <span>청구액</span>
+                    <span>카드</span>
+                  </div>
+                  <div className="rows">
+                    <AllowRow
+                      name="숙박비 ⒜" unit="박"
+                      days={s.allow.lodgeNights} rate={s.allow.lodgeRate}
+                      ratio={s.allow.lodgeRatio} claim={c.lodge} card={s.allow.lodgeCard}
+                      onDays={(v) => up('allow', { lodgeNights: v, autoDays: false })}
+                      onRate={(v) => up('allow', { lodgeRate: v, autoRate: false })}
+                      onRatio={(v) => up('allow', { lodgeRatio: v })}
+                      onCard={(v) => up('allow', { lodgeCard: v })}
+                    />
+                    <AllowRow
+                      name="식 비 ⒝" unit="일"
+                      days={s.allow.mealDays} rate={s.allow.mealRate}
+                      ratio={s.allow.mealRatio} claim={c.meal} card={s.allow.mealCard}
+                      onDays={(v) => up('allow', { mealDays: v, autoDays: false })}
+                      onRate={(v) => up('allow', { mealRate: v, autoRate: false })}
+                      onRatio={(v) => up('allow', { mealRatio: v })}
+                      onCard={(v) => up('allow', { mealCard: v })}
+                    />
+                    <AllowRow
+                      name="일 비 ⒞" unit="일"
+                      days={s.allow.dailyDays} rate={s.allow.dailyRate}
+                      ratio={s.allow.dailyRatio} claim={c.daily} card={s.allow.dailyCard}
+                      onDays={(v) => up('allow', { dailyDays: v, autoDays: false })}
+                      onRate={(v) => up('allow', { dailyRate: v, autoRate: false })}
+                      onRatio={(v) => up('allow', { dailyRatio: v })}
+                      onCard={(v) => up('allow', { dailyCard: v })}
+                    />
+                  </div>
 
-                <Field label="숙박비 단가" span={4}><Money value={num(s.allow.lodgeRate)} onChange={(v) => up('allow', { lodgeRate: v })} /></Field>
-                <Field label="숙박일" span={4}><Decimal value={s.allow.lodgeNights} onChange={(v) => up('allow', { lodgeNights: v })} unit="박" /></Field>
-                <Field label="숙박비 합계" span={4}>
-                  <div className="inputgroup"><input className="input input--num" readOnly value={won(c.lodge)} /><span className="inputgroup__unit">원</span></div>
-                </Field>
+                  <div className="formula">
+                    {'숙박비 ' + won(s.allow.lodgeRate) + '원 × ' + num(s.allow.lodgeNights) + '박' +
+                      (s.allow.lodgeRatio !== '1/1' ? ' × ' + s.allow.lodgeRatio : '') + ' = ' + won(c.lodgeRaw) + '원'}
+                    <br />
+                    {'식비 ' + won(s.allow.mealRate) + '원 × ' + num(s.allow.mealDays) + '일' +
+                      (s.allow.mealRatio !== '1/1' ? ' × ' + s.allow.mealRatio : '') + ' = ' + won(c.mealRaw) + '원'}
+                    <br />
+                    {'일비 ' + won(s.allow.dailyRate) + '원 × ' + num(s.allow.dailyDays) + '일' +
+                      (s.allow.dailyRatio !== '1/1' ? ' × ' + s.allow.dailyRatio : '') + ' = ' + won(c.dailyRaw) + '원'}
+                  </div>
 
-                <div className="c12"><div className="subhead">기타 및 공제</div></div>
-                <Field label="기타 비용" span={4}><Money value={num(s.allow.etc)} onChange={(v) => up('allow', { etc: v })} /></Field>
-                <Field label="기타 비용 내역" span={8}>
-                  <Text value={s.allow.etcNote} onChange={set('allow', 'etcNote')} placeholder="예) 자료 복사비, 현장 입장료" />
-                </Field>
-                <Field label="법인(업무)카드 사용액" span={6} hint="카드로 이미 결제한 금액은 지급액에서 공제됩니다.">
-                  <Money value={num(s.allow.deductCard)} onChange={(v) => up('allow', { deductCard: v })} />
-                </Field>
-                <Field label="선지급액" span={6} hint="가지급 · 선지급받은 금액">
-                  <Money value={num(s.allow.deductPrepaid)} onChange={(v) => up('allow', { deductPrepaid: v })} />
-                </Field>
-              </div>
-            </Card>
+                  <div className="divider" />
+                  <div className="grid">
+                    <Field label="숙박 지역" span={4} hint="목적지로 자동 판정 · 상한액 기준">
+                      <Select value={s.allow.lodgeArea}
+                        onChange={(v) => up('allow', { lodgeArea: v, lodgeRate: rates.lodge[v], autoRate: false })}
+                        options={LODGE_AREAS} />
+                    </Field>
+                    <Field label="숙박비 비고" span={8} hint="신청서 비고 칸에 그대로 들어갑니다.">
+                      <Text value={s.allow.lodgeNote} onChange={set('allow', 'lodgeNote')} placeholder="예) 박수진 일괄 결제" />
+                    </Field>
+                    <Field label="식비 비고" span={6}>
+                      <Text value={s.allow.mealNote} onChange={set('allow', 'mealNote')} placeholder="예) 조식·석식 제공" />
+                    </Field>
+                    <Field label="일비 비고" span={6}>
+                      <Text value={s.allow.dailyNote} onChange={set('allow', 'dailyNote')} placeholder="예) 차량 임차 1/2 적용" />
+                    </Field>
+                  </div>
+
+                  <Note>
+                    <strong>감액</strong> 칸은 「공무원여비규정」에 따른 감액 적용입니다.
+                    {' '}식사를 1식 제공받으면 식비 <strong>2/3</strong>, 차량을 제공받거나 임차하면 일비 <strong>1/2</strong>를 고르면 됩니다.
+                    {' '}<strong>카드</strong>를 켜면 그 항목은 법인카드 일괄결제로 처리되어 청구액이 0원이 되고 비고에 자동 표기됩니다.
+                  </Note>
+                </div>
+              </Card>
+
+              <Card title="기타 및 공제" sub="기타비용 · 법인카드 · 선지급">
+                <div className="grid">
+                  <Field label="기타 비용" span={4}><Money value={num(s.allow.etc)} onChange={(v) => up('allow', { etc: v })} /></Field>
+                  <Field label="기타 비용 내역" span={8}>
+                    <Text value={s.allow.etcNote} onChange={set('allow', 'etcNote')} placeholder="예) 자료 복사비, 현장 입장료" />
+                  </Field>
+                  <Field label="법인카드 청구액" span={6} hint="신청서 청구액 표의 '법인카드' 칸에 들어갑니다.">
+                    <Money value={num(s.allow.cardClaim)} onChange={(v) => up('allow', { cardClaim: v })} />
+                  </Field>
+                  <Field label="선지급액" span={6} hint="가지급 · 선지급받은 금액은 지급액에서 차감됩니다.">
+                    <Money value={num(s.allow.deductPrepaid)} onChange={(v) => up('allow', { deductPrepaid: v })} />
+                  </Field>
+                </div>
+              </Card>
+
+              <Card title="청구액 확인" sub="⒠ = ⒜ + ⒝ + ⒞ + ⒟">
+                <div className="sumtable">
+                  <div className="sumrow"><span>숙박비 ⒜</span><b>{won(c.lodge)}</b></div>
+                  <div className="sumrow"><span>식비 ⒝</span><b>{won(c.meal)}</b></div>
+                  <div className="sumrow"><span>일비 ⒞</span><b>{won(c.daily)}</b></div>
+                  <div className="sumrow"><span>운임 ⒟</span><b>{won(c.transport)}</b></div>
+                  {num(c.etc) > 0 ? <div className="sumrow"><span>기타</span><b>{won(c.etc)}</b></div> : null}
+                  <div className="sumrow sumrow--total"><span>여비지급액 ⒠</span><b>{won(c.gross)}</b></div>
+                  <div className="sumrow"><span>법인카드</span><b>{c.cardClaim ? won(c.cardClaim) : '-'}</b></div>
+                  <div className="sumrow"><span>개인</span><b>{won(c.personal)}</b></div>
+                  <div className="sumrow sumrow--total"><span>합계</span><b>{won(c.total)}</b></div>
+                </div>
+                {c.cardPaid > 0 ? (
+                  <Note>법인카드 일괄결제로 처리한 금액 {won(c.cardPaid)}원은 청구액에서 제외했습니다.</Note>
+                ) : null}
+              </Card>
+            </>
           ) : null}
 
           {step === 4 ? (
@@ -815,9 +1479,10 @@ export default function App() {
                     <div className="doc__body">
                       <div className="doc__name">관외출장 운임비 산출내역</div>
                       <div className="doc__desc">
-                        {c.isCar
-                          ? '총 ' + c.dist + 'km · 유류비 ' + won(c.fuel) + '원 · 합계 ' + won(c.carTotal) + '원'
-                          : '교통수단이 차량일 때 정산에 반영됩니다. 문서는 그대로 생성 가능합니다.'}
+                        {s.trip.transport + ' · ' + (c.showCar
+                          ? '총 ' + c.dist + 'km · 유류비 ' + won(c.fuel) + '원'
+                          : '영수증 운임 ' + won(c.publicFare) + '원') +
+                          ' · 합계 ' + won(c.transport) + '원'}
                       </div>
                     </div>
                     <button className="btn btn--sm" onClick={() => out('fare')} disabled={busy === 'fare'}>다운로드</button>
@@ -842,8 +1507,8 @@ export default function App() {
                     <button className="btn btn--lg" onClick={() => out('print')}>인쇄용 미리보기 (PDF)</button>
                   </div>
                   <Note>
-                    ZIP에는 <strong>여비 정산 신청서</strong>, <strong>출장보고서</strong>
-                    {c.isCar ? <>, <strong>관외출장 운임비 산출내역</strong></> : null},
+                    ZIP에는 <strong>여비정산 신청서</strong>, <strong>출장보고서</strong>
+                    , <strong>관외출장 운임비 산출내역</strong>,
                     <strong> 증빙자료 폴더</strong>, 재입력용 <strong>정산데이터.json</strong>이 들어갑니다.
                   </Note>
                   <Note kind="warn">
@@ -873,33 +1538,40 @@ export default function App() {
         {/* ---------------- aside ---------------- */}
         <aside className="aside">
           <div className="total">
-            <div className="total__label">정산 지급액</div>
+            <div className="total__label">청구액 합계</div>
             <div className="total__value">
               {won(c.total)}<span className="total__won">원</span>
             </div>
             <div className="total__note">
-              소계 {won(c.gross)}원 − 공제 {won(c.deduct)}원
+              여비지급액 ⒠ {won(c.gross)}원{c.prepaid ? ' − 선지급 ' + won(c.prepaid) + '원' : ''}
             </div>
           </div>
 
-          <Card title="내역 요약">
+          <Card title="별지 제3호서식 청구액">
             <div className="kv">
-              <Row k={c.isCar ? '운임 (차량)' : '운임 (' + s.trip.transport + ')'} v={c.transport} />
-              {c.isCar ? <Row k="· 유류비" v={c.fuel} sub /> : null}
-              {c.isCar && c.toll ? <Row k="· 통행료" v={c.toll} sub /> : null}
-              {c.isCar && c.parking ? <Row k="· 주차료" v={c.parking} sub /> : null}
-              <Row k="일비" v={c.daily} />
-              <Row k="식비" v={c.meal} />
-              <Row k="숙박비" v={c.lodge} />
-              <Row k="기타" v={c.etc} />
+              <Row k="숙박비 ⒜" v={c.lodge} />
+              <Row k="식비 ⒝" v={c.meal} />
+              <Row k="일비 ⒞" v={c.daily} />
+              <Row k={'운임 ⒟ (' + s.trip.transport + ')'} v={c.transport} />
+              {c.showCar ? <Row k="· 유류비" v={c.fuel} sub /> : null}
+              {c.showCar && c.toll ? <Row k="· 통행료" v={c.toll} sub /> : null}
+              {c.showCar && c.parking ? <Row k="· 주차료" v={c.parking} sub /> : null}
+              {c.showCar && c.showFare ? <Row k="· 대중교통" v={c.publicFare} sub /> : null}
+              {num(c.etc) > 0 ? <Row k="기타" v={c.etc} /> : null}
               <div className="kv__row kv__row--sum">
-                <span className="kv__k">소계</span>
+                <span className="kv__k">여비지급액 ⒠</span>
                 <span className="kv__v">{won(c.gross)}</span>
               </div>
-              {c.deduct ? (
+              <div className="kv__row"><span className="kv__k">법인카드</span><span className="kv__v">{c.cardClaim ? won(c.cardClaim) : '-'}</span></div>
+              <div className="kv__row"><span className="kv__k">개 인</span><span className="kv__v">{won(c.personal)}</span></div>
+              <div className="kv__row kv__row--sum">
+                <span className="kv__k">합 계</span>
+                <span className="kv__v">{won(c.total)}</span>
+              </div>
+              {c.cardPaid ? (
                 <div className="kv__row kv__row--minus">
-                  <span className="kv__k">공제</span>
-                  <span className="kv__v">-{won(c.deduct)}</span>
+                  <span className="kv__k">카드 일괄결제분</span>
+                  <span className="kv__v">-{won(c.cardPaid)}</span>
                 </div>
               ) : null}
             </div>
@@ -907,10 +1579,10 @@ export default function App() {
 
           <Card title="구성 비중">
             <div className="bars">
-              <Bar label="운임" v={c.transport} total={c.gross} i={1} />
-              <Bar label="일비" v={c.daily} total={c.gross} i={2} />
-              <Bar label="식비" v={c.meal} total={c.gross} i={3} />
-              <Bar label="숙박 · 기타" v={c.lodge + c.etc} total={c.gross} i={4} />
+              <Bar label="운임 ⒟" v={c.transport} total={c.gross} i={1} />
+              <Bar label="일비 ⒞" v={c.daily} total={c.gross} i={2} />
+              <Bar label="식비 ⒝" v={c.meal} total={c.gross} i={3} />
+              <Bar label="숙박비 ⒜ · 기타" v={c.lodge + c.etc} total={c.gross} i={4} />
             </div>
             <div className="sr-only">
               <table>
@@ -930,7 +1602,9 @@ export default function App() {
               <div className="kv__row"><span className="kv__k">저장 위치</span><span className="kv__v">이 컴퓨터</span></div>
               <div className="kv__row"><span className="kv__k">증빙 파일</span><span className="kv__v">{(s.receipts || []).length}개</span></div>
               <div className="kv__row"><span className="kv__k">저장된 경로</span><span className="kv__v">{Object.keys(routes).length}건</span></div>
-              <div className="kv__row"><span className="kv__k">거리 산정</span><span className="kv__v">{s.car.useApi ? 'API' : '로컬'}</span></div>
+              <div className="kv__row"><span className="kv__k">거리 계산</span><span className="kv__v">{s.car.useApi ? '지도 API' : '내장 계산'}</span></div>
+              <div className="kv__row"><span className="kv__k">총 운행거리</span><span className="kv__v">{c.dist} km</span></div>
+              <div className="kv__row"><span className="kv__k">거리 출처</span><span className="kv__v">{distLabel(s.car.distSource)}</span></div>
             </div>
           </Card>
         </aside>

@@ -2,13 +2,14 @@
    state defaults · calculation · local storage
    ------------------------------------------------------------ */
 
-const KEY = 'yeobi.v3.state'
+const KEY = 'yeobi.v6.state'
 const KEY_ROUTES = 'yeobi.v3.routes'
 const KEY_PEOPLE = 'yeobi.v3.people'
 const KEY_PREFS = 'yeobi.v3.prefs'
 
 export const DEFAULTS = {
   basic: { org: '', dept: '', rank: '', name: '', grade: '제2호', applyDate: today() },
+  /* dept = 팀명 (별지 제3호서식의 '팀 명' 칸) */
   trip: {
     title: '', startAt: '', endAt: '', origin: '', dest: '',
     purpose: '', detail: '', transport: '자가용', roundTrip: true, area: '관외',
@@ -16,19 +17,174 @@ export const DEFAULTS = {
   companions: [],
   car: {
     useApi: false, apiProvider: 'kakao', apiKey: '',
-    distance: 0, fuelPrice: 1700, efficiency: 12, unitRate: 350,
-    mode: 'efficiency', toll: 0, parking: 0, legs: [],
+    carType: '승용차(경유)', fuelType: '경유',
+    distance: 0, distSource: '', baseDate: '',
+    fuelPrice: 1817.68, efficiency: 12.52, unitRate: 350,
+    mode: 'efficiency', toll: 0, parking: 0,
+    tollItems: [], parkItems: [], driver: '',
   },
-  fare: { publicFare: 0, fareNote: '' },
+  fare: { items: [], publicFare: 0, fareNote: '', note: '' },
+  /* fare.items = 운임 내역 행 : { date, mode, from, to, grade, amount, note, card } */
   allow: {
-    dailyRate: 20000, dailyDays: 1,
-    mealRate: 25000, mealDays: 0,
-    lodgeRate: 70000, lodgeNights: 0,
+    autoDays: true, autoRate: true,
+    appliedRateCol: false,
+    lodgeRate: 70000, lodgeNights: 0, lodgeArea: '그 외 지역',
+    lodgeRatio: '1/1', lodgeNote: '', lodgeCard: false,
+    mealRate: 25000, mealDays: 1, mealRatio: '1/1', mealNote: '', mealCard: false,
+    dailyRate: 25000, dailyDays: 1, dailyRatio: '1/1', dailyNote: '', dailyCard: false,
     etc: 0, etcNote: '',
-    deductCard: 0, deductPrepaid: 0,
+    cardClaim: 0, deductPrepaid: 0,
   },
   receipts: [],
   report: { refs: '', main: '', result: '', followup: '', attachNote: '' },
+}
+
+/* ------------------------------------------------------------
+   교통수단 분류
+   kind : car(차량) · ticket(승차권) · meter(미터기) · mixed(차량+대중교통) · etc
+   ------------------------------------------------------------ */
+
+export const TRANSPORT_META = {
+  '자가용': {
+    kind: 'car', step: '거리 · 유류비',
+    desc: '거리 · 유가 · 연비로 연료비를 산정하고 통행료 · 주차료를 더합니다.',
+  },
+  '공용차량': {
+    kind: 'car', step: '거리 · 유류비',
+    desc: '기관 차량 이용. 산정 방식은 자가용과 같습니다.',
+  },
+  '철도': {
+    kind: 'ticket', step: '승차권 운임',
+    unitName: '1매 운임', qtyName: '매수',
+    ph: '예) 부산 → 서울 KTX 일반실',
+    desc: '승차권 영수증 금액을 구간별로 입력합니다. 유가 · 연비 · 통행료는 쓰이지 않습니다.',
+  },
+  '버스': {
+    kind: 'ticket', step: '승차권 운임',
+    unitName: '1매 운임', qtyName: '매수',
+    ph: '예) 부산서부터미널 → 김해 시외버스',
+    desc: '승차권 영수증 금액을 구간별로 입력합니다.',
+  },
+  '항공': {
+    kind: 'ticket', step: '항공 운임',
+    unitName: '1인 운임', qtyName: '인원',
+    ph: '예) 김해공항 → 제주공항 (유류할증료 · 공항이용료 포함)',
+    desc: '항공료는 유류할증료와 공항이용료 포함 여부를 내역에 적어 두세요.',
+  },
+  '선박': {
+    kind: 'ticket', step: '선박 운임',
+    unitName: '1매 운임', qtyName: '매수',
+    ph: '예) 여객선 2등실 편도',
+    desc: '승선권 영수증 금액을 구간별로 입력합니다.',
+  },
+  '택시': {
+    kind: 'meter', step: '미터기 요금',
+    unitName: '건당 요금', qtyName: '건수',
+    ph: '예) 서울역 → 교육부 택시',
+    desc: '미터기 영수증 금액을 그대로 입력합니다. 거리는 참고용으로만 산출됩니다.',
+  },
+  '자가용+대중교통': {
+    kind: 'mixed', step: '유류비 + 운임',
+    unitName: '1매 운임', qtyName: '매수',
+    ph: '예) 부산 → 서울 KTX 일반실',
+    desc: '차량 유류비와 대중교통 운임을 함께 합산합니다.',
+  },
+  '기타': {
+    kind: 'etc', step: '운임 직접 입력',
+    unitName: '단가', qtyName: '수량',
+    ph: '예) 현지 셔틀버스 이용료',
+    desc: '해당하는 산정 방식이 없을 때 금액과 근거를 직접 입력합니다.',
+  },
+}
+
+export const TRANSPORTS = Object.keys(TRANSPORT_META)
+
+export function transportKind(t) {
+  const m = TRANSPORT_META[t]
+  return m ? m.kind : 'etc'
+}
+
+export function transportMeta(t) {
+  return TRANSPORT_META[t] || TRANSPORT_META['기타']
+}
+
+export function fareRowAmount(r) {
+  if (!r) return 0
+  const unit = num(r.unit)
+  const qty = num(r.qty) > 0 ? num(r.qty) : 1
+  return unit > 0 ? Math.round(unit * qty) : num(r.amount)
+}
+
+export function fareList(fare) {
+  const list = (fare && fare.items) ? fare.items : []
+  return list
+    .filter(function (r) {
+      if (!r) return false
+      return String(r.mode || '').trim() !== '' ||
+        String(r.from || '').trim() !== '' ||
+        String(r.to || '').trim() !== '' ||
+        String(r.label || '').trim() !== '' ||
+        num(r.unit) > 0 || num(r.amount) > 0
+    })
+    .map(function (r) {
+      return {
+        date: String(r.date || ''),
+        mode: String(r.mode || ''),
+        from: String(r.from || ''),
+        to: String(r.to || ''),
+        grade: String(r.grade || ''),
+        label: String(r.label || ''),
+        unit: num(r.unit),
+        qty: num(r.qty) > 0 ? num(r.qty) : 1,
+        amount: fareRowAmount(r),
+        note: String(r.note || ''),
+        card: !!r.card,
+      }
+    })
+}
+
+/* ------------------------------------------------------------
+   감액 비율 (공무원여비규정 : 식사 제공 · 차량 제공 시 감액)
+   ------------------------------------------------------------ */
+
+export const RATIOS = [
+  { v: '1/1', t: '전액 (1/1)', why: '감액 없음' },
+  { v: '2/3', t: '2/3 (1식 제외)', why: '1식 제공받은 경우' },
+  { v: '1/3', t: '1/3 (1식만)', why: '1식만 본인 부담' },
+  { v: '1/2', t: '1/2 감액', why: '차량 임차 · 공용차량 이용 등' },
+  { v: '0/1', t: '미지급 (0)', why: '전액 제공받은 경우' },
+]
+
+export const RATIO_WHY = {
+  '1/1': '',
+  '2/3': '1식 제공',
+  '1/3': '1식만 본인 부담',
+  '1/2': '차량 임차 1/2 적용',
+  '0/1': '전액 제공',
+}
+
+export function parseRatio(v) {
+  const t = String(v === undefined || v === null ? '1/1' : v).trim()
+  const m = t.match(/^(-?\d+(?:\.\d+)?)\s*\/\s*(-?\d+(?:\.\d+)?)$/)
+  if (m) {
+    const den = Number(m[2])
+    if (den === 0) return 1
+    return Number(m[1]) / den
+  }
+  const n = Number(t)
+  return isFinite(n) && n >= 0 ? n : 1
+}
+
+export function ratioLabel(v) {
+  const t = String(v || '1/1')
+  return t === '1/1' ? '' : t
+}
+
+/* 지급일수 표기 : 숙박은 '박', 그 외는 '일' */
+export function daysText(n, unit) {
+  const v = num(n)
+  if (v <= 0) return '-'
+  return v + (unit || '일')
 }
 
 export function today() {
@@ -50,14 +206,25 @@ export function round10(v) {
   return Math.round(num(v) / 10) * 10
 }
 
+/* 여비 산정은 10원 단위 절사 (첨부 산출내역 기준) */
+export function floor10(v) {
+  return Math.floor(num(v) / 10) * 10
+}
+
+export function sumItems(list) {
+  return (list || []).reduce(function (a, b) { return a + num(b && b.amount) }, 0)
+}
+
 /* ---------- calculation ---------- */
 
 export function compute(s) {
   const car = s.car || {}
   const allow = s.allow || {}
   const fare = s.fare || {}
+  const trip = s.trip || {}
 
-  const dist = num(car.distance) * (s.trip && s.trip.roundTrip ? 2 : 1)
+  /* ---------- 차량 ---------- */
+  const dist = num(car.distance) * (trip.roundTrip ? 2 : 1)
 
   let fuel = 0
   if (car.mode === 'unit') {
@@ -66,28 +233,108 @@ export function compute(s) {
     const eff = num(car.efficiency)
     fuel = eff > 0 ? (dist / eff) * num(car.fuelPrice) : 0
   }
-  fuel = round10(fuel)
+  fuel = floor10(fuel)
 
-  const toll = num(car.toll)
-  const parking = num(car.parking)
+  const toll = (car.tollItems && car.tollItems.length) ? sumItems(car.tollItems) : num(car.toll)
+  const parking = (car.parkItems && car.parkItems.length) ? sumItems(car.parkItems) : num(car.parking)
   const carTotal = fuel + toll + parking
 
-  const publicFare = num(fare.publicFare)
-  const isCar = (s.trip && s.trip.transport) === '자가용' || (s.trip && s.trip.transport) === '공용차량'
-  const transport = isCar ? carTotal : publicFare
+  const kind = transportKind(trip.transport)
+  const showCar = kind === 'car' || kind === 'mixed'
+  const showFare = kind !== 'car'
+  const fareRows = fareList(fare)
+  const publicFare = fareRows.length
+    ? fareRows.reduce(function (a, b) { return a + (b.card ? 0 : b.amount) }, 0)
+    : num(fare.publicFare)
+  const publicFareCard = fareRows.reduce(function (a, b) { return a + (b.card ? b.amount : 0) }, 0)
 
-  const daily = num(allow.dailyRate) * num(allow.dailyDays)
-  const meal = num(allow.mealRate) * num(allow.mealDays)
-  const lodge = num(allow.lodgeRate) * num(allow.lodgeNights)
+  /* ---------- 운임 ⒟ 내역 행 (별지 제3호서식 운임 표) ---------- */
+  const legs = []
+  if (showCar) {
+    legs.push({
+      date: dateOnly(trip.startAt),
+      mode: (car.carType || '자가용') + (trip.roundTrip ? ' (왕복)' : ''),
+      from: trip.origin || '',
+      to: trip.dest || '',
+      grade: '-',
+      amount: car.card ? 0 : carTotal,
+      raw: carTotal,
+      note: car.card ? '법인카드 결제' : '별지 산출내역',
+      card: !!car.card,
+      auto: true,
+    })
+  }
+  fareRows.forEach(function (r) {
+    legs.push({
+      date: r.date || dateOnly(trip.startAt),
+      mode: r.mode || trip.transport || '',
+      from: r.from || '',
+      to: r.to || '',
+      grade: r.grade || '',
+      amount: r.card ? 0 : r.amount,
+      raw: r.amount,
+      note: r.note || (r.card ? '법인카드 결제' : ''),
+      card: !!r.card,
+      label: r.label || '',
+    })
+  })
+  if (!legs.length && showFare && num(fare.publicFare) > 0) {
+    legs.push({
+      date: dateOnly(trip.startAt),
+      mode: trip.transport || '',
+      from: trip.origin || '',
+      to: trip.dest || '',
+      grade: '',
+      amount: num(fare.publicFare),
+      raw: num(fare.publicFare),
+      note: fare.fareNote || '',
+      card: false,
+    })
+  }
+
+  const carClaim = car.card ? 0 : (showCar ? carTotal : 0)
+  const transport = carClaim + (showFare ? publicFare : 0)
+  const transportRaw = (showCar ? carTotal : 0) + (showFare ? publicFare + publicFareCard : 0)
+
+  /* ---------- 정액 여비 (감액 비율 적용) ---------- */
+  const lodgeR = parseRatio(allow.lodgeRatio)
+  const mealR = parseRatio(allow.mealRatio)
+  const dailyR = parseRatio(allow.dailyRatio)
+
+  const lodgeRaw = floor10(num(allow.lodgeRate) * num(allow.lodgeNights) * lodgeR)
+  const mealRaw = floor10(num(allow.mealRate) * num(allow.mealDays) * mealR)
+  const dailyRaw = floor10(num(allow.dailyRate) * num(allow.dailyDays) * dailyR)
+
+  const lodge = allow.lodgeCard ? 0 : lodgeRaw
+  const meal = allow.mealCard ? 0 : mealRaw
+  const daily = allow.dailyCard ? 0 : dailyRaw
+
+  /* 단가 칸 표기값 : 감액 적용 단가로 적을지 선택 */
+  const lodgeShown = allow.appliedRateCol ? floor10(num(allow.lodgeRate) * lodgeR) : num(allow.lodgeRate)
+  const mealShown = allow.appliedRateCol ? floor10(num(allow.mealRate) * mealR) : num(allow.mealRate)
+  const dailyShown = allow.appliedRateCol ? floor10(num(allow.dailyRate) * dailyR) : num(allow.dailyRate)
+
   const etc = num(allow.etc)
 
-  const gross = transport + daily + meal + lodge + etc
-  const deduct = num(allow.deductCard) + num(allow.deductPrepaid)
-  const total = gross - deduct
+  /* ---------- 지급액 ⒠ = ⒜+⒝+⒞+⒟ ---------- */
+  const gross = lodge + meal + daily + transport + etc
+  const cardPaid = (allow.lodgeCard ? lodgeRaw : 0) + (allow.mealCard ? mealRaw : 0) +
+    (allow.dailyCard ? dailyRaw : 0) + (car.card ? carTotal : 0) + publicFareCard
+  const cardClaim = num(allow.cardClaim)
+  const prepaid = num(allow.deductPrepaid)
+  const personal = gross - cardClaim - prepaid
+  const total = gross - prepaid
 
   return {
-    dist, fuel, toll, parking, carTotal, publicFare, transport,
-    daily, meal, lodge, etc, gross, deduct, total, isCar,
+    dist, fuel, toll, parking, carTotal, publicFare, publicFareCard, transport, transportRaw,
+    legs, carClaim,
+    lodge, meal, daily, etc,
+    lodgeRaw, mealRaw, dailyRaw,
+    lodgeShown, mealShown, dailyShown,
+    lodgeR, mealR, dailyR,
+    gross, cardPaid, cardClaim, prepaid, personal, total,
+    deduct: cardClaim + prepaid,
+    isCar: showCar, kind, showCar, showFare, fareRows,
   }
 }
 
@@ -248,4 +495,40 @@ export function fileSize(n) {
   if (b < 1024) return b + ' B'
   if (b < 1024 * 1024) return (b / 1024).toFixed(0) + ' KB'
   return (b / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+/* ------------------------------------------------------------
+   별지 제3호서식 '일 시' 칸 표기
+   같은 날 : 2026. 4. 16.(금) 09:00 ~ 18:00
+   여러 날 : 2026. 10. 14.(수) ~ 10. 22.(목)
+   ------------------------------------------------------------ */
+
+const DOW = ['일', '월', '화', '수', '목', '금', '토']
+
+export function dowOf(v) {
+  const s = dateOnly(v)
+  if (s.length !== 10) return ''
+  const d = new Date(s + 'T00:00:00')
+  if (isNaN(d.getTime())) return ''
+  return DOW[d.getDay()]
+}
+
+function timeOf(v) {
+  const t = String(v || '')
+  return t.length >= 16 ? t.slice(11, 16) : ''
+}
+
+export function periodKText(startAt, endAt) {
+  const a = dateOnly(startAt)
+  const b = dateOnly(endAt) || a
+  if (!a) return ''
+  const ad = kDate(a) + '(' + dowOf(a) + ')'
+  const at = timeOf(startAt)
+  const bt = timeOf(endAt)
+  if (a === b) {
+    if (at && bt) return ad + ' ' + at + ' ~ ' + bt
+    return ad
+  }
+  const bshort = b.slice(5, 7) + '. ' + b.slice(8, 10) + '.'
+  return ad + ' ~ ' + bshort + '(' + dowOf(b) + ')'
 }
