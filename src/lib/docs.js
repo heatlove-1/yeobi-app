@@ -1,5 +1,5 @@
 import JSZip from 'jszip'
-import { buildHwpx, p, tbl, CH, AL } from './hwpx.js'
+import { buildHwpx, p, tbl, pic, pageBreak, dataUrlToBytes, imageInfo, CH, AL } from './hwpx.js'
 import { compute, won, kDate, fmtDateTime, num, transportMeta, periodKText, ratioLabel, RATIO_WHY, daysText } from './calc.js'
 
 /* column widths in HWPUNIT (A4 text area ~ 42520) */
@@ -34,12 +34,86 @@ function companionText(s) {
     .join(', ')
 }
 
+function sizeText(n) {
+  const v = Number(n) || 0
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + 'MB'
+  if (v >= 1024) return Math.round(v / 1024) + 'KB'
+  return v + 'B'
+}
+
 function receiptList(s) {
   const list = s.receipts || []
   if (!list.length) return '없음'
   return list
-    .map(function (r, i) { return (i + 1) + '. ' + r.name })
+    .map(function (r, i) {
+      const kind = String(r.type || '').indexOf('image') === 0 ? '이미지' : '파일'
+      return (i + 1) + '. ' + r.name + ' (' + kind + ' · ' + sizeText(r.size) + ')'
+    })
     .join('\n')
+}
+
+/* ============================================================
+   증빙 이미지 -> HWPX BinData
+   본문 폭 42520 HWPUNIT 기준
+   ============================================================ */
+
+const IMG_MAX_W = 38000
+const IMG_MAX_H = 50000
+
+export function prepareImages(s) {
+  const list = s.receipts || []
+  const bins = []
+  const skipped = []
+  let n = 0
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i] || {}
+    const bytes = dataUrlToBytes(r.data)
+    const info = bytes ? imageInfo(bytes) : null
+    if (!info) {
+      if (r.name) skipped.push(r.name)
+      continue
+    }
+    n += 1
+    let w = IMG_MAX_W
+    let h = Math.round(IMG_MAX_W * info.h / info.w)
+    if (h > IMG_MAX_H) {
+      h = IMG_MAX_H
+      w = Math.round(IMG_MAX_H * info.w / info.h)
+    }
+    bins.push({
+      id: 'BIN' + String(n).padStart(4, '0'),
+      ext: info.ext,
+      mime: info.mime,
+      bytes: bytes,
+      w: w,
+      h: h,
+      name: r.name || ('증빙' + n),
+      px: info.w + '×' + info.h,
+    })
+  }
+  return { bins: bins, skipped: skipped }
+}
+
+/* 증빙 이미지 페이지 XML */
+function imagePages(prep, heading) {
+  const bins = (prep && prep.bins) || []
+  const skipped = (prep && prep.skipped) || []
+  if (!bins.length && !skipped.length) return ''
+  let b = ''
+  b += pageBreak()
+  b += p(heading, CH.h2, AL.head)
+  b += p('')
+  for (let i = 0; i < bins.length; i++) {
+    b += p('[증빙 ' + (i + 1) + '] ' + bins[i].name, CH.bold, AL.just)
+    b += pic(bins[i].id, bins[i].w, bins[i].h)
+    b += p('')
+  }
+  if (skipped.length) {
+    b += p('○ 본문에 넣을 수 없는 첨부 (파일로 별첨)', CH.bold, AL.just)
+    b += p(skipped.map(function (n2, i2) { return (i2 + 1) + '. ' + n2 }).join('\n'), CH.small, AL.just)
+    b += p('PDF 등 그림이 아닌 파일은 한글 본문에 넣을 수 없어 ZIP 의 증빙자료 폴더에 함께 담았습니다.', CH.small, AL.just)
+  }
+  return b
 }
 
 function fareBasis(s, c) {
@@ -65,7 +139,7 @@ function fareBasis(s, c) {
    1. 여비 정산 신청서
    ============================================================ */
 
-export function docSettlement(s) {
+export function docSettlement(s, prep) {
   const c = compute(s)
   const allow = s.allow || {}
   const basic = s.basic || {}
@@ -207,7 +281,8 @@ export function docSettlement(s) {
   b += p('')
   b += p('붙임  ' + (atts ? '신용카드 매출전표 등 증빙자료 ' + atts + '부.' : '관계 증빙서류 1부.'), CH.body, AL.just)
 
-  return { title: '여비정산 신청서', body: b }
+  b += imagePages(prep, '○ 증빙자료 (첨부 영수증)')
+  return { title: '여비정산 신청서', body: b, bins: (prep && prep.bins) || [] }
 }
 
 function kDateLong(v) {
@@ -260,7 +335,7 @@ function detailLines(s, c) {
    2. 관외출장 운임비 산출내역
    ============================================================ */
 
-export function docFare(s) {
+export function docFare(s, prep) {
   const c = compute(s)
   const car = s.car || {}
   const m = transportMeta(s.trip.transport)
@@ -418,14 +493,15 @@ export function docFare(s) {
   b += p('')
   b += p(kDate(s.basic.applyDate), CH.body, AL.center)
   b += p('작성자 : ' + (s.basic.name || '') + '  (인)', CH.body, AL.right)
-  return { title: '관외출장 운임비 산출내역', body: b }
+  b += imagePages(prep, '○ 운임 증빙 (영수증)')
+  return { title: '관외출장 운임비 산출내역', body: b, bins: (prep && prep.bins) || [] }
 }
 
 /* ============================================================
    3. 출장보고서
    ============================================================ */
 
-export function docReport(s) {
+export function docReport(s, prep) {
   let b = ''
   b += p('')
   b += tbl([
@@ -463,7 +539,8 @@ export function docReport(s) {
   b += p(receiptList(s) + (String(s.report.attachNote || '').trim() ? '\n' + s.report.attachNote : ''), CH.body, AL.just)
   b += p('')
   b += p('보고자 : ' + (s.basic.name || '') + '  (서명)', CH.body, AL.right)
-  return { title: '출장보고서', body: b }
+  b += imagePages(prep, '○ 증빙 및 참고 이미지')
+  return { title: '출장보고서', body: b, bins: (prep && prep.bins) || [] }
 }
 
 /* ============================================================
@@ -490,18 +567,25 @@ export function download(blob, filename) {
   setTimeout(function () { URL.revokeObjectURL(url) }, 2000)
 }
 
-export async function makeOne(kind, s) {
+export async function makeOne(kind, s, prep) {
   const map = { settlement: docSettlement, fare: docFare, report: docReport }
   const fn = map[kind]
-  const d = fn(s)
-  const blob = await buildHwpx(d.title, d.body)
-  return { blob: blob, filename: d.title + '(' + baseName(s) + ').hwpx' }
+  const useImg = s.opt && s.opt.embedReceipts === false ? false : true
+  const prepared = useImg ? (prep || prepareImages(s)) : { bins: [], skipped: [] }
+  const d = fn(s, prepared)
+  const blob = await buildHwpx(d.title, d.body, d.bins)
+  return {
+    blob: blob,
+    filename: d.title + '(' + baseName(s) + ').hwpx',
+    imageCount: (d.bins || []).length,
+    skipped: prepared.skipped || [],
+  }
 }
 
 export async function downloadOne(kind, s) {
   const r = await makeOne(kind, s)
   download(r.blob, r.filename)
-  return r.filename
+  return r
 }
 
 function dataUrlToBlob(dataUrl) {
@@ -520,8 +604,10 @@ export async function downloadBundle(s, opts) {
   const kinds = ['settlement', 'fare', 'report']
   void compute(s)
 
+  const useImg = s.opt && s.opt.embedReceipts === false ? false : true
+  const prep = useImg ? prepareImages(s) : { bins: [], skipped: [] }
   for (let i = 0; i < kinds.length; i++) {
-    const r = await makeOne(kinds[i], s)
+    const r = await makeOne(kinds[i], s, prep)
     zip.file(r.filename, r.blob)
   }
 
@@ -550,7 +636,7 @@ export async function downloadBundle(s, opts) {
 
   const blob = await zip.generateAsync({ type: 'blob' })
   download(blob, '출장정산_' + baseName(s) + '.zip')
-  return kinds.length
+  return { docs: kinds.length, images: prep.bins.length, skipped: prep.skipped.length }
 }
 
 /* ---------- printable HTML (PDF fallback, embeds receipt images) ---------- */
@@ -564,8 +650,9 @@ export function openPrintView(s) {
   const nl = function (v) { return esc2(v).replace(/\n/g, '<br>') }
   const imgs = (s.receipts || [])
     .filter(function (r) { return String(r.type || '').indexOf('image') === 0 && r.data })
-    .map(function (r) {
-      return '<figure><img src="' + r.data + '"><figcaption>' + esc2(r.name) + '</figcaption></figure>'
+    .map(function (r, i) {
+      return '<figure><img src="' + r.data + '"><figcaption>[증빙 ' + (i + 1) + '] ' +
+        esc2(r.name) + '</figcaption></figure>'
     })
     .join('')
 

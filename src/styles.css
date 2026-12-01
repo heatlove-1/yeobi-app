@@ -732,7 +732,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   cursor: pointer;
   padding: 0 4px;
 }
-.chk:hover { border-color: var(--line-strong); color: var(--ink); }
+.chk:hover { border-color: var(--line-2); color: var(--ink); }
 .chk--on {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -782,3 +782,24 @@ button, input, select, textarea { font: inherit; color: inherit; }
     row-gap: 6px;
   }
 }
+
+
+/* ---------- 증빙 삽입 상태 태그 ---------- */
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.tag--ok {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.seg--wide { width: 100%; }
+.seg--wide .seg__b { flex: 1 1 0; }

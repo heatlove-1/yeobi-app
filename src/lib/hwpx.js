@@ -91,6 +91,122 @@ export function tbl(rows, widths, id) {
   return out
 }
 
+/* ============================================================
+   images  (BinData + <hp:pic>)
+   ============================================================ */
+
+export function dataUrlToBytes(dataUrl) {
+  const parts = String(dataUrl || '').split(',')
+  if (parts.length < 2) return null
+  try {
+    const bin = atob(parts[1].replace(/\s/g, ''))
+    const buf = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i)
+    return buf
+  } catch (e) {
+    return null
+  }
+}
+
+function be32(u, i) { return ((u[i] << 24) | (u[i + 1] << 16) | (u[i + 2] << 8) | u[i + 3]) >>> 0 }
+function be16(u, i) { return (u[i] << 8) | u[i + 1] }
+function le16(u, i) { return u[i] | (u[i + 1] << 8) }
+function le32(u, i) { return u[i] | (u[i + 1] << 8) | (u[i + 2] << 16) | (u[i + 3] << 24) }
+
+/* 한글이 그림으로 받아들이는 형식만 인식한다. (png / jpg / gif / bmp) */
+export function imageInfo(u) {
+  if (!u || u.length < 16) return null
+
+  if (u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47) {
+    const w = be32(u, 16)
+    const h = be32(u, 20)
+    if (w > 0 && h > 0) return { ext: 'png', mime: 'image/png', w: w, h: h }
+    return null
+  }
+
+  if (u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46) {
+    const w = le16(u, 6)
+    const h = le16(u, 8)
+    if (w > 0 && h > 0) return { ext: 'gif', mime: 'image/gif', w: w, h: h }
+    return null
+  }
+
+  if (u[0] === 0x42 && u[1] === 0x4d) {
+    const w = Math.abs(le32(u, 18))
+    const h = Math.abs(le32(u, 22))
+    if (w > 0 && h > 0) return { ext: 'bmp', mime: 'image/bmp', w: w, h: h }
+    return null
+  }
+
+  if (u[0] === 0xff && u[1] === 0xd8) {
+    let i = 2
+    while (i + 9 < u.length) {
+      if (u[i] !== 0xff) { i += 1; continue }
+      const m = u[i + 1]
+      if (m === 0xff) { i += 1; continue }
+      if (m === 0x01 || (m >= 0xd0 && m <= 0xd9)) { i += 2; continue }
+      const seg = be16(u, i + 2)
+      if (seg < 2) break
+      const isSOF = m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc
+      if (isSOF) {
+        const h = be16(u, i + 5)
+        const w = be16(u, i + 7)
+        if (w > 0 && h > 0) return { ext: 'jpg', mime: 'image/jpeg', w: w, h: h }
+        return null
+      }
+      i += 2 + seg
+    }
+    return null
+  }
+
+  return null
+}
+
+let PIC_SEQ = 1500000000
+function picId() { PIC_SEQ += 1; return PIC_SEQ }
+
+/* 그림 한 장을 담은 단락. w / h 는 HWPUNIT. */
+export function pic(binId, w, h) {
+  const cx = Math.round(w / 2)
+  const cy = Math.round(h / 2)
+  const a = picId()
+  const b = picId()
+  return (
+    '<hp:p id="0" paraPrIDRef="' + AL.center + '" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">' +
+    '<hp:run charPrIDRef="' + CH.body + '">' +
+    '<hp:pic textWrap="SQUARE" textFlow="BOTH_SIDES" reverse="0" id="' + a + '" zOrder="0" numberingType="PICTURE" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="' + b + '">' +
+    '<hp:offset x="0" y="0"/>' +
+    '<hp:orgSz width="' + w + '" height="' + h + '"/>' +
+    '<hp:curSz width="' + w + '" height="' + h + '"/>' +
+    '<hp:flip horizontal="0" vertical="0"/>' +
+    '<hp:rotationInfo angle="0" centerX="' + cx + '" centerY="' + cy + '" rotateimage="1"/>' +
+    '<hp:renderingInfo>' +
+    '<hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>' +
+    '<hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>' +
+    '<hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/>' +
+    '</hp:renderingInfo>' +
+    '<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="' + w + '" y="0"/><hc:pt2 x="' + w + '" y="' + h + '"/><hc:pt3 x="0" y="' + h + '"/></hp:imgRect>' +
+    '<hp:imgClip left="0" right="' + w + '" top="0" bottom="' + h + '"/>' +
+    '<hp:inMargin left="0" right="0" top="0" bottom="0"/>' +
+    '<hp:imgDim dimwidth="' + w + '" dimheight="' + h + '"/>' +
+    '<hc:img binaryItemIDRef="' + esc(binId) + '" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>' +
+    '<hp:effects/>' +
+    '<hp:sz width="' + w + '" height="' + h + '" widthRelTo="ABSOLUTE" heightRelTo="ABSOLUTE" protect="0"/>' +
+    '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="CENTER" vertOffset="0" horzOffset="0"/>' +
+    '<hp:outMargin left="0" right="0" top="0" bottom="0"/>' +
+    '<hp:shapeComment/>' +
+    '</hp:pic></hp:run>' +
+    '<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="' + h + '" textheight="' + h + '" baseline="' + Math.round(h * 0.85) + '" spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>' +
+    '</hp:p>'
+  )
+}
+
+/* 다음 쪽으로 넘기는 빈 단락 */
+export function pageBreak() {
+  return '<hp:p id="0" paraPrIDRef="' + AL.just + '" styleIDRef="0" pageBreak="1" columnBreak="0" merged="0">' +
+    '<hp:run charPrIDRef="' + CH.body + '"><hp:t/></hp:run>' + LSEG + '</hp:p>'
+}
+
 /* ---------- static parts ---------- */
 
 const VERSION = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="1" buildNumber="0" os="1" xmlVersion="1.4" application="yeobi-app" appVersion="6.0"/>'
@@ -101,7 +217,30 @@ const MANIFEST = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<odf:
 
 const SETTINGS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<ha:HWPApplicationSetting xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:config="http://www.hancom.co.kr/hwpml/2011/config"><ha:CaretPosition listIDRef="0" paraIDRef="0" pos="0"/><config:config-item-set name="unknown"/></ha:HWPApplicationSetting>'
 
-function hpf(title) {
+/* content.hpf 의 BinData 항목 */
+function binItems(bins) {
+  const list = bins || []
+  let out = ''
+  for (let i = 0; i < list.length; i++) {
+    out += '<opf:item id="' + esc(list[i].id) + '" href="BinData/' + esc(list[i].id) + '.' + esc(list[i].ext) +
+      '" media-type="' + esc(list[i].mime) + '" isEmbeded="1"/>'
+  }
+  return out
+}
+
+/* header.xml 의 BinData 선언 (refList 의 마지막) */
+function binDataList(bins) {
+  const list = bins || []
+  if (!list.length) return ''
+  let out = '<hh:binDataList itemCnt="' + list.length + '">'
+  for (let i = 0; i < list.length; i++) {
+    out += '<hh:binItem id="' + i + '" Type="Embedding" BinData="' + esc(list[i].id) + '.' + esc(list[i].ext) +
+      '" Format="' + esc(list[i].ext) + '"/>'
+  }
+  return out + '</hh:binDataList>'
+}
+
+function hpf(title, bins) {
   return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
     '<hpf:HWPApplicationSetting xmlns:hpf="http://www.hancom.co.kr/schema/2011/hpf" xmlns:opf="http://www.idpf.org/2007/opf/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:ocf="urn:oasis:names:tc:opendocument:xmlns:container">' +
     '<opf:package version="" unique-identifier="" id=""><opf:metadata>' +
@@ -111,6 +250,7 @@ function hpf(title) {
     '<opf:item id="header" href="Contents/header.xml" media-type="application/xml"/>' +
     '<opf:item id="section0" href="Contents/section0.xml" media-type="application/xml"/>' +
     '<opf:item id="settings" href="settings.xml" media-type="application/xml"/>' +
+    binItems(bins) +
     '</opf:manifest><opf:spine>' +
     '<opf:itemref idref="header" linear="yes"/><opf:itemref idref="section0" linear="yes"/>' +
     '</opf:spine></opf:package></hpf:HWPApplicationSetting>'
@@ -173,7 +313,8 @@ function borderFill(id, solid, fill) {
     '<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/>' + bg + '</hh:borderFill>'
 }
 
-const HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+function header(bins) {
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
   '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" version="1.4" secCnt="1">' +
   '<hh:beginNum page="1" footnote="1" endnote="1" pic="1" tbl="1" equation="1"/>' +
   '<hh:refList>' +
@@ -187,7 +328,9 @@ const HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
   paraPr(0, 'JUSTIFY') + paraPr(1, 'CENTER') + paraPr(2, 'RIGHT') + paraPr(3, 'CENTER', 600) + paraPr(4, 'LEFT', 500) +
   '</hh:paraProperties>' +
   '<hh:styles itemCnt="1"><hh:style id="0" type="PARA" name="바탕글" engName="Normal" paraPrIDRef="0" charPrIDRef="0" nextStyleIDRef="0" langID="1042" lockForm="0"/></hh:styles>' +
+  binDataList(bins) +
   '</hh:refList></hh:head>'
+}
 
 const SECPR = '<hp:secPr id="" textDirection="HORIZONTAL" spaceColumns="1134" tabStop="8000" tabStopVal="4000" tabStopUnit="MM" outlineShapeIDRef="1" memoShapeIDRef="0" textVerticalWidthHead="0" masterPageCnt="0">' +
   '<hp:grid lineGrid="0" charGrid="0" wonggojiFormat="0" strtnum="0"/>' +
@@ -219,7 +362,8 @@ function section(title, body) {
 }
 
 /* Build a .hwpx Blob. `body` is XML built with p() / tbl(). */
-export async function buildHwpx(title, body) {
+export async function buildHwpx(title, body, bins) {
+  const list = bins || []
   const zip = new JSZip()
   zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' })
   zip.file('version.xml', VERSION)
@@ -227,8 +371,14 @@ export async function buildHwpx(title, body) {
   zip.folder('META-INF').file('container.xml', CONTAINER)
   zip.folder('META-INF').file('manifest.xml', MANIFEST)
   const c = zip.folder('Contents')
-  c.file('content.hpf', hpf(title))
-  c.file('header.xml', HEADER)
+  c.file('content.hpf', hpf(title, list))
+  c.file('header.xml', header(list))
   c.file('section0.xml', section(title, body))
+  if (list.length) {
+    const bd = zip.folder('BinData')
+    for (let i = 0; i < list.length; i++) {
+      bd.file(list[i].id + '.' + list[i].ext, list[i].bytes, { binary: true })
+    }
+  }
   return zip.generateAsync({ type: 'blob', mimeType: 'application/hwp+zip' })
 }

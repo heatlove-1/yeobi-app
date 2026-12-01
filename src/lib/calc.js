@@ -37,6 +37,7 @@ export const DEFAULTS = {
   },
   receipts: [],
   report: { refs: '', main: '', result: '', followup: '', attachNote: '' },
+  opt: { embedReceipts: true },
 }
 
 /* ------------------------------------------------------------

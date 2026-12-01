@@ -7,7 +7,7 @@ import {
   TRANSPORTS, transportMeta, transportKind,
   RATIOS, dateOnly,
 } from './lib/calc.js'
-import { downloadOne, downloadBundle, openPrintView, download } from './lib/docs.js'
+import { downloadOne, downloadBundle, openPrintView, download, prepareImages } from './lib/docs.js'
 import {
   PLACE_NAMES, estimateDistance,
   loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, autoDays,
@@ -306,6 +306,16 @@ export default function App() {
   const jsonRef = useRef(null)
 
   const c = useMemo(() => compute(s), [s])
+
+  /* 증빙 중 HWPX 본문에 그림으로 넣을 수 있는 것 집계 */
+  const embedOn = !(s.opt && s.opt.embedReceipts === false)
+  const imgStat = useMemo(() => {
+    const prep = prepareImages(s)
+    const okNames = {}
+    prep.bins.forEach((b) => { okNames[b.name] = 1 })
+    const total = (s.receipts || []).length
+    return { total: total, ok: prep.bins.length, no: prep.skipped.length, okNames: okNames }
+  }, [s.receipts])
 
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); savePrefs({ theme }) }, [theme])
   useEffect(() => { const t = setTimeout(() => saveState(s), 350); return () => clearTimeout(t) }, [s])
@@ -606,6 +616,9 @@ export default function App() {
   function delReceipt(i) {
     setS((p) => Object.assign({}, p, { receipts: p.receipts.filter((_, k) => k !== i) }))
   }
+  function setOpt(key, v) {
+    setS((p) => Object.assign({}, p, { opt: Object.assign({}, p.opt || {}, { [key]: v }) }))
+  }
 
   /* ---------- backup ---------- */
 
@@ -642,13 +655,17 @@ export default function App() {
     setBusy(kind)
     try {
       if (kind === 'bundle') {
-        const n = await downloadBundle(s)
-        toast('문서 ' + n + '종과 증빙자료를 ZIP으로 저장했습니다.')
+        const r = await downloadBundle(s)
+        const extra = r.images
+          ? ' 영수증 이미지 ' + r.images + '장을 문서 안에 넣었습니다.'
+          : ''
+        const warn = r.skipped ? ' (그림이 아닌 첨부 ' + r.skipped + '건은 폴더로 별첨)' : ''
+        toast('문서 ' + r.docs + '종을 ZIP으로 저장했습니다.' + extra + warn)
       } else if (kind === 'print') {
         openPrintView(s)
       } else {
-        const name = await downloadOne(kind, s)
-        toast(name + ' 저장 완료')
+        const r = await downloadOne(kind, s)
+        toast(r.filename + ' 저장 완료' + (r.imageCount ? ' · 이미지 ' + r.imageCount + '장 삽입' : ''))
       }
     } catch (e) {
       toast('생성 실패: ' + e.message, 'err')
@@ -683,7 +700,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v6.0</span>
+          <span className="brand__ver">v7.0</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -1370,8 +1387,37 @@ export default function App() {
                 <Note kind="accent">
                   첨부한 파일은 <strong>서버로 전송되지 않습니다.</strong>
                   이 브라우저에만 보관되고, 문서 생성 시 ZIP의 <strong>증빙자료</strong> 폴더에 함께 담깁니다.
-                  이미지 파일은 인쇄용 미리보기(PDF)에도 자동 삽입됩니다.
+                  <strong>이미지 파일은 HWPX 문서 안에 그림으로 직접 삽입</strong>되고, 인쇄용 미리보기(PDF)에도 들어갑니다.
                 </Note>
+
+                <div className="seg seg--wide">
+                  <button type="button"
+                    className={'seg__b' + (embedOn ? ' is-on' : '')}
+                    onClick={() => setOpt('embedReceipts', true)}>문서에 그림으로 삽입</button>
+                  <button type="button"
+                    className={'seg__b' + (!embedOn ? ' is-on' : '')}
+                    onClick={() => setOpt('embedReceipts', false)}>목록만 적고 파일로 별첨</button>
+                </div>
+
+                {imgStat.total ? (
+                  <div className="kv">
+                    <div className="kv__row">
+                      <span className="kv__k">문서에 삽입 가능</span>
+                      <span className="kv__v">{imgStat.ok}장 (PNG · JPG · GIF · BMP)</span>
+                    </div>
+                    <div className="kv__row">
+                      <span className="kv__k">파일로만 별첨</span>
+                      <span className="kv__v">{imgStat.no}건 (PDF 등)</span>
+                    </div>
+                  </div>
+                ) : null}
+
+                {imgStat.no ? (
+                  <Note>
+                    PDF 등 그림이 아닌 파일은 한글 본문에 넣을 수 없습니다.
+                    문서에는 <strong>목록</strong>으로 적히고, 파일 자체는 ZIP의 증빙자료 폴더에 담깁니다.
+                  </Note>
+                ) : null}
                 <div
                   className="drop"
                   onClick={() => fileRef.current.click()}
@@ -1396,7 +1442,12 @@ export default function App() {
                         </div>
                         <div className="thumb__meta">
                           <span className="thumb__name" title={r.name}>{r.name}</span>
-                          <span className="thumb__size">{fileSize(r.size)}</span>
+                          <span className="thumb__size">
+                            {fileSize(r.size)}
+                            <span className={'tag' + (embedOn && imgStat.okNames[r.name] ? ' tag--ok' : '')}>
+                              {embedOn && imgStat.okNames[r.name] ? '문서 삽입' : '파일 별첨'}
+                            </span>
+                          </span>
                         </div>
                         <button className="thumb__del" onClick={() => delReceipt(i)} title="삭제">×</button>
                       </div>
@@ -1470,7 +1521,10 @@ export default function App() {
                     <span className="doc__ico">HWPX</span>
                     <div className="doc__body">
                       <div className="doc__name">여비 정산 신청서</div>
-                      <div className="doc__desc">기본정보 · 여비 내역 · 증빙 목록 · 정산 지급액 {won(c.total)}원</div>
+                      <div className="doc__desc">
+                        기본정보 · 여비 내역 · 증빙 목록 · 정산 지급액 {won(c.total)}원
+                        {embedOn && imgStat.ok ? ' · 영수증 이미지 ' + imgStat.ok + '장 삽입' : ''}
+                      </div>
                     </div>
                     <button className="btn btn--sm" onClick={() => out('settlement')} disabled={busy === 'settlement'}>다운로드</button>
                   </div>
@@ -1491,7 +1545,10 @@ export default function App() {
                     <span className="doc__ico">HWPX</span>
                     <div className="doc__body">
                       <div className="doc__name">출장보고서</div>
-                      <div className="doc__desc">동행자 {s.companions.length}명 · 참고자료 {s.report.refs ? '반영' : '없음'}</div>
+                      <div className="doc__desc">
+                        동행자 {s.companions.length}명 · 참고자료 {s.report.refs ? '반영' : '없음'}
+                        {embedOn && imgStat.ok ? ' · 이미지 ' + imgStat.ok + '장 삽입' : ''}
+                      </div>
                     </div>
                     <button className="btn btn--sm" onClick={() => out('report')} disabled={busy === 'report'}>다운로드</button>
                   </div>
@@ -1510,6 +1567,10 @@ export default function App() {
                     ZIP에는 <strong>여비정산 신청서</strong>, <strong>출장보고서</strong>
                     , <strong>관외출장 운임비 산출내역</strong>,
                     <strong> 증빙자료 폴더</strong>, 재입력용 <strong>정산데이터.json</strong>이 들어갑니다.
+                    {embedOn && imgStat.ok
+                      ? ' 영수증 이미지 ' + imgStat.ok + '장은 각 HWPX 문서 끝에 그림으로 들어갑니다.'
+                      : ''}
+                    {imgStat.no ? ' PDF 등 ' + imgStat.no + '건은 폴더로만 별첨됩니다.' : ''}
                   </Note>
                   <Note kind="warn">
                     HWPX는 한글 2014 이상에서 열립니다. 생성된 파일은 표·본문 구조만 담은 단순 서식이므로,
