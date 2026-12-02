@@ -305,6 +305,7 @@ export default function App() {
   const [busy, setBusy] = useState('')
   const fileRef = useRef(null)
   const distRef = useRef(null)
+  const fuelRef = useRef(null)
   const jsonRef = useRef(null)
 
   const c = useMemo(() => compute(s), [s])
@@ -320,7 +321,19 @@ export default function App() {
   }, [s.receipts])
 
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); savePrefs({ theme }) }, [theme])
-  useEffect(() => { const t = setTimeout(() => saveState(s), 350); return () => clearTimeout(t) }, [s])
+  const quotaWarned = useRef(false)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const r = saveState(s)
+      if (r === 'partial') {
+        if (!quotaWarned.current) {
+          quotaWarned.current = true
+          toast('저장 용량을 넘어 첨부 이미지는 이 브라우저에 저장되지 않았습니다. 새로고침 전에 문서를 내려받으세요.', 'err')
+        }
+      } else { quotaWarned.current = false }
+    }, 350)
+    return () => clearTimeout(t)
+  }, [s])
 
   const toast = useCallback((msg, kind) => {
     const id = Math.random().toString(36).slice(2)
@@ -604,34 +617,46 @@ export default function App() {
     let done = 0
     arr.forEach((f) => {
       if (f.size > 6 * 1024 * 1024) { toast(f.name + ' : 6MB 초과 파일은 제외했습니다.', 'err'); return }
-      const fr = new FileReader()
-      fr.onload = () => {
+      const add = (name, size, type, data) => {
         setS((p) => Object.assign({}, p, {
-          receipts: p.receipts.concat([{ name: f.name, size: f.size, type: f.type, data: fr.result }]),
+          receipts: (p.receipts || []).concat([{ name: name, size: size, type: type, data: data }]),
         }))
         done++
         if (done === 1) toast('증빙자료를 추가했습니다. (이 컴퓨터에만 저장)')
       }
-      fr.readAsDataURL(f)
+      const readRaw = () => {
+        const fr = new FileReader()
+        fr.onload = () => add(f.name, f.size, f.type, fr.result)
+        fr.readAsDataURL(f)
+      }
+      /* 이미지는 긴 변 1600px JPEG 로 줄여 저장 (BMP · 큰 사진은 용량이 크다). 더 커지면 원본 유지 */
+      const isImg = String(f.type).indexOf('image') === 0 && f.type !== 'image/gif'
+      if (!isImg || (f.size < 250 * 1024 && f.type !== 'image/bmp')) { readRaw(); return }
+      compressImage(f, 1600, 0.82).then((r) => {
+        if (r.size < f.size) add(f.name.replace(/\.[A-Za-z0-9]+$/, '') + '.jpg', r.size, 'image/jpeg', r.data)
+        else readRaw()
+      }).catch(readRaw)
     })
   }
   function delReceipt(i) {
     setS((p) => Object.assign({}, p, { receipts: p.receipts.filter((_, k) => k !== i) }))
   }
-  /* 거리 확인 캡처 : 가로 1000px JPEG 로 줄여 증빙(receipts)에 태그와 함께 추가 */
-  async function addDistanceCapture(files) {
+  /* 지도 · 유가 캡처 : 긴 변 1600px JPEG 로 줄여 증빙(receipts)에 태그와 함께 추가
+     kind = 'distance'(거리 확인) | 'fuel'(유가 확인) — 운임비 산출내역 양식의 해당 칸에 들어간다 */
+  async function addCapture(kind, files) {
     const arr = Array.prototype.slice.call(files || [])
     for (let i = 0; i < arr.length; i++) {
       const f = arr[i]
       if (String(f.type).indexOf('image') !== 0) { toast('이미지 파일만 첨부할 수 있습니다.', 'err'); continue }
       try {
-        const r = await compressImage(f, 1000, 0.82)
+        const r = await compressImage(f, 1600, 0.82)
         const clean = (v, d) => String(v || d).replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 20) || d
-        const label = '거리확인_' + clean(s.trip.origin, '출발') + '→' + clean(s.trip.dest, '도착') + '_' + Date.now().toString().slice(-5) + (i ? '_' + (i + 1) : '') + '.jpg'
+        const label = (kind === 'fuel' ? '유가확인_' + (s.car.baseDate || today()) : '거리확인_' + clean(s.trip.origin, '출발') + '→' + clean(s.trip.dest, '도착')) +
+          '_' + Date.now().toString().slice(-5) + (i ? '_' + (i + 1) : '') + '.jpg'
         setS((p) => Object.assign({}, p, {
-          receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: 'distance' }]),
+          receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: kind }]),
         }))
-        toast('거리 확인 캡처를 추가했습니다. 문서의 증빙에 그림으로 들어갑니다.')
+        toast((kind === 'fuel' ? '유가' : '거리') + ' 확인 캡처를 추가했습니다. 운임비 산출내역 양식의 해당 칸에 들어갑니다.')
       } catch (e) { toast(f.name + ' : 이미지를 읽지 못했습니다.', 'err') }
     }
   }
@@ -639,8 +664,9 @@ export default function App() {
   /* 클립보드 이미지 붙여넣기(Ctrl+V) : 교통 · 운임 단계 → 거리 캡처, 증빙 단계 → 영수증.
      텍스트 붙여넣기는 건드리지 않는다. */
   const pasteRef = useRef(null)
-  pasteRef.current = (files) => {
-    if (step === 2 && showDistance) { addDistanceCapture(files); return true }
+  pasteRef.current = (files, zone) => {
+    if (step === 2 && showCarCards && zone === 'fuel') { addCapture('fuel', files); return true }
+    if (step === 2 && showDistance) { addCapture('distance', files); return true }
     if (step === 4) {
       const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
       const named = files.map((f, i) => new File([f], '붙여넣기_' + stamp + '_' + (i + 1) + '.png', { type: f.type || 'image/png' }))
@@ -660,7 +686,9 @@ export default function App() {
         }
       }
       if (!files.length) return
-      if (pasteRef.current && pasteRef.current(files)) e.preventDefault()
+      const ae = document.activeElement
+      const zoneEl = ae && ae.closest ? ae.closest('[data-paste]') : null
+      if (pasteRef.current && pasteRef.current(files, zoneEl ? zoneEl.getAttribute('data-paste') : '')) e.preventDefault()
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
@@ -1050,14 +1078,15 @@ export default function App() {
                     위 <strong>편도 거리</strong>에 km를 입력하고 캡처를 첨부하세요.
                     캡처는 자동으로 줄여서 문서의 증빙에 그림으로 들어갑니다.
                   </Note>
-                  <div className="drop" onClick={() => distRef.current && distRef.current.click()}
+                  <div className="drop" data-paste="distance" tabIndex={0}
+                    onClick={() => distRef.current && distRef.current.click()}
                     onDragOver={(e) => { e.preventDefault() }}
-                    onDrop={(e) => { e.preventDefault(); addDistanceCapture(e.dataTransfer.files) }}>
-                    <span className="drop__t">캡처 후 여기서 Ctrl+V 로 붙여넣기 · 끌어다 놓기 · 클릭해 선택</span>
-                    <span className="drop__s">이미지 · 자동 축소(가로 1000px) · 이 단계에서는 화면 어디서든 Ctrl+V 가능</span>
+                    onDrop={(e) => { e.preventDefault(); addCapture('distance', e.dataTransfer.files) }}>
+                    <span className="drop__t">거리 캡처 · Ctrl+V 로 붙여넣기 · 끌어다 놓기 · 클릭해 선택</span>
+                    <span className="drop__s">운임비 산출내역의 '거리' 칸에 들어갑니다 · 이미지는 자동으로 줄어듭니다 · 이 단계에서는 화면 어디서든 Ctrl+V 가능</span>
                   </div>
                   <input ref={distRef} type="file" multiple accept="image/*" className="sr-only"
-                    onChange={(e) => { addDistanceCapture(e.target.files); e.target.value = '' }} />
+                    onChange={(e) => { addCapture('distance', e.target.files); e.target.value = '' }} />
                   {(s.receipts || []).some((r) => r.tag === 'distance') ? (
                     <div className="thumbs">
                       {s.receipts.map((r, i) => r.tag === 'distance' ? (
@@ -1174,10 +1203,41 @@ export default function App() {
                           <button type="button" className="btn" onClick={keepFuelRate}>이 유가를 저장</button>
                         </div>
                       </div>
+                      {s.trip.roundTrip && dateOnly(s.trip.endAt) && dateOnly(s.trip.endAt) !== dateOnly(s.trip.startAt) ? (
+                        <div className="grid">
+                          <Field label="오는 날 유가 (선택)" span={4}
+                            hint="가는 날과 유가가 다르면 입력 → 양식에 날짜별 2행으로 나뉩니다.">
+                            <Decimal value={s.car.fuelPrice2} onChange={(v) => up('car', { fuelPrice2: v })} unit="원/L" />
+                          </Field>
+                        </div>
+                      ) : null}
                       <Note>
-                        오피넷에서 기관 규정이 정한 기준(예: 해당 월 평균가)의 유가를 확인해 위 <strong>유가</strong> 칸에 입력하세요.
+                        오피넷에서 기관 규정이 정한 기준(예: 출장일 유가)의 유가를 확인해 위 <strong>유가</strong> 칸에 입력하세요.
                         <strong> 이 유가를 저장</strong>을 누르면 기준일과 함께 기준단가표에 저장되어, 다음에는 자동 입력됩니다.
                       </Note>
+                      <div className="drop" data-paste="fuel" tabIndex={0}
+                        onClick={() => fuelRef.current && fuelRef.current.click()}
+                        onDragOver={(e) => { e.preventDefault() }}
+                        onDrop={(e) => { e.preventDefault(); addCapture('fuel', e.dataTransfer.files) }}>
+                        <span className="drop__t">유가 캡처 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택</span>
+                        <span className="drop__s">운임비 산출내역의 '유가' 칸에 들어갑니다 (오피넷 화면)</span>
+                      </div>
+                      <input ref={fuelRef} type="file" multiple accept="image/*" className="sr-only"
+                        onChange={(e) => { addCapture('fuel', e.target.files); e.target.value = '' }} />
+                      {(s.receipts || []).some((r) => r.tag === 'fuel') ? (
+                        <div className="thumbs">
+                          {s.receipts.map((r, i) => r.tag === 'fuel' ? (
+                            <div className="thumb" key={i}>
+                              <div className="thumb__img"><img src={r.data} alt={r.name} /></div>
+                              <div className="thumb__meta">
+                                <span className="thumb__name" title={r.name}>{r.name}</span>
+                                <span className="thumb__size">{fileSize(r.size)}</span>
+                              </div>
+                              <button type="button" className="btn btn--sm btn--ghost" onClick={() => delReceipt(i)}>삭제</button>
+                            </div>
+                          ) : null)}
+                        </div>
+                      ) : null}
                     </>
                   ) : null}
 
