@@ -14,6 +14,7 @@ import {
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
   kakaoSearchUrl, naverSearchUrl, OPINET_URL, compressImage,
 } from './lib/auto.js'
+import { neisReport } from './lib/neis.js'
 
 /* ============================================================
    small primitives
@@ -139,6 +140,36 @@ function Card({ title, sub, right, foot, children }) {
       <div className="card__body">{children}</div>
       {foot ? <footer className="card__foot">{foot}</footer> : null}
     </section>
+  )
+}
+
+async function copyText(text) {
+  const v = String(text || '')
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(v); return true }
+  } catch (e) { /* fallback */ }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = v
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch (e) { return false }
+}
+
+function CopyRow({ label, text, onCopy }) {
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', margin: '6px 0' }}>
+      <div style={{ width: 96, flex: 'none', fontWeight: 600, fontSize: 13, paddingTop: 7 }}>{label}</div>
+      <div style={{ flex: 1, minWidth: 0, border: '1px solid rgba(128,128,128,.35)', borderRadius: 8, padding: '7px 10px', whiteSpace: 'pre-wrap', wordBreak: 'break-all', minHeight: 20 }}>
+        {text ? text : <span className="help">(비어 있음)</span>}
+      </div>
+      <button type="button" className="btn btn--sm" disabled={!text} onClick={() => onCopy(text, label)}>복사</button>
+    </div>
   )
 }
 
@@ -284,7 +315,7 @@ const STEPS = [
   { id: 'car', label: '교통 · 운임', hint: '수단별 입력' },
   { id: 'allow', label: '여비 항목', hint: '일비 · 식비 · 숙박' },
   { id: 'receipt', label: '증빙 첨부', hint: '영수증 파일' },
-  { id: 'report', label: '출장보고서', hint: '참고자료 기반' },
+  { id: 'report', label: '출장보고서', hint: '나이스 복사·붙여넣기용' },
   { id: 'out', label: '문서 생성', hint: 'HWPX 다운로드' },
 ]
 
@@ -693,6 +724,11 @@ export default function App() {
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
   }, [])
+
+  async function doCopy(text, what) {
+    const ok = await copyText(text)
+    toast(ok ? (what || '내용') + ' 복사 완료 — 나이스에 붙여넣기(Ctrl+V) 하세요.' : '복사하지 못했습니다. 직접 선택해서 복사하세요.', ok ? 'ok' : 'err')
+  }
 
   /* 현재 입력한 유가를 기준단가표에 기준일과 함께 저장 */
   function keepFuelRate() {
@@ -1643,54 +1679,64 @@ export default function App() {
 
           {step === 5 ? (
             <>
-              <Card title="참고자료" sub="보고서 작성 기반">
+              {(() => {
+                const n = neisReport(s)
+                const miss = []
+                if (!n.place) miss.push('목적지(출장지)')
+                if (!n.periodFrom) miss.push('출장 일시')
+                if (!n.purpose) miss.push('출장 목적')
+                return (
+                  <Card title="나이스 출장보고서" sub="복사해서 나이스에 붙여넣기">
+                    <div className="grid">
+                      <Field label="다. 참석자" span={12} hint="예) 각 시도 이스쿨 사업 담당자">
+                        <Text value={s.report.attendees} onChange={set('report', 'attendees')} placeholder="참석자 또는 협의 대상" />
+                      </Field>
+                      <Field label="라. 주요 내용" span={12} required hint="여러 줄 입력 가능 · 줄바꿈은 그대로 복사됩니다">
+                        <Area value={s.report.main} onChange={set('report', 'main')} rows={5}
+                          placeholder="예) 2027년 이스쿨 사업 운영 협의(운영 계획, 변경 사항 등)" />
+                      </Field>
+                    </div>
+                    {miss.length ? (
+                      <Note kind="warn">비어 있는 항목: {miss.join(', ')} — 앞 단계(출장 정보)에서 입력하면 자동으로 채워집니다.</Note>
+                    ) : null}
+                    <div className="divider" />
+                    <CopyRow label="출장지" text={n.place} onCopy={doCopy} />
+                    <CopyRow label="출장기간" text={n.periodFrom ? n.periodFrom + ' ~ ' + n.periodTo + ' (' + n.days + '일간)' : ''} onCopy={doCopy} />
+                    <CopyRow label="1. 출장목적" text={n.purpose} onCopy={doCopy} />
+                    <CopyRow label="2. 출장내용" text={n.content} onCopy={doCopy} />
+                    <div className="help" style={{ margin: '10px 0 4px' }}>항목별로 따로 붙여넣어야 할 때</div>
+                    {n.lines.map((l) => (
+                      <CopyRow key={l.key} label={l.label} text={l.text} onCopy={doCopy} />
+                    ))}
+                    <div className="divider" />
+                    <div className="help">
+                      보고일 {n.reportDate || '-'} · 출장자 직 {n.rank || '-'} 성명 {n.name || '-'}
+                      (나이스 출력 시 자동 표시 · 보고일은 기본 정보의 작성일)
+                    </div>
+                  </Card>
+                )
+              })()}
+
+              <Card title="참고자료" sub="주요 내용 작성에 활용">
                 <div className="stack">
                   <Note>
-                    참고자료(공문, 계획서, 회의자료)의 핵심 내용을 붙여넣으면 아래 항목 작성에 활용하고,
-                    출장보고서 <strong>5. 참고자료 요약</strong> 항목으로 그대로 들어갑니다.
+                    공문·계획서·회의자료의 핵심 내용을 붙여넣어 두고, 아래 버튼으로 <strong>주요 내용</strong>에 옮겨 다듬으세요.
                     파일 자체는 <strong>증빙 첨부</strong> 단계에서 함께 담을 수 있습니다.
                   </Note>
                   <div className="grid">
                     <Field label="참고자료 요약 · 발췌" span={12}>
                       <Area value={s.report.refs} onChange={set('report', 'refs')} rows={5}
-                        placeholder={'예)\n- 2026 생존수영 운영 기본계획(체육건강과-1234)\n- 점검 대상: 관내 15개교, 위탁 수영장 4개소\n- 중점 확인사항: 안전요원 배치, 구조장비, 비상대응 절차'} />
+                        placeholder={'예)\n- 2027년도 이스쿨 사업 운영 계획\n- 협의 안건: 운영 계획, 변경 사항'} />
                     </Field>
                   </div>
                   <div className="inline">
                     <button className="btn btn--sm" onClick={() => {
-                      const names = (s.companions || []).map((x) => x.name).filter(Boolean)
-                      const head = [
-                        (s.trip.purpose ? '본 출장은 ' + s.trip.purpose + '을(를) 목적으로 실시하였다.' : ''),
-                        (s.trip.dest ? '출장 장소는 ' + s.trip.dest + '이며, ' : '') +
-                          (names.length ? '동행자는 ' + names.join(', ') + '이다.' : '단독 출장으로 진행하였다.'),
-                      ].filter(Boolean).join(' ')
-                      const main = (s.report.refs ? '참고자료에 제시된 사항을 중심으로 다음 내용을 확인·협의하였다.\n' + s.report.refs : '')
-                      up('report', {
-                        main: s.report.main || (head + (main ? '\n\n' + main : '')),
-                        result: s.report.result || '점검 결과 전반적으로 계획에 따라 운영되고 있음을 확인하였다. 주요 보완 필요사항은 아래와 같다.\n- \n- ',
-                        followup: s.report.followup || '1. 확인된 보완사항에 대한 조치 요청\n2. 관련 부서 공유 및 후속 점검 일정 수립',
-                      })
-                      toast('참고자료와 출장정보로 보고서 초안을 채웠습니다. 내용을 확인·수정하세요.')
-                    }}>초안 자동 채우기</button>
-                    <span className="help">외부 전송 없이 입력값만으로 문장 틀을 구성합니다.</span>
+                      if (!String(s.report.refs || '').trim()) { toast('참고자료를 먼저 붙여넣으세요.', 'err'); return }
+                      up('report', { main: s.report.main || s.report.refs })
+                      toast('참고자료를 주요 내용에 옮겼습니다. 나이스에 붙여넣을 문장으로 다듬으세요.')
+                    }}>주요 내용으로 옮기기</button>
+                    <span className="help">외부 전송 없이 입력값만 사용합니다.</span>
                   </div>
-                </div>
-              </Card>
-
-              <Card title="보고서 본문">
-                <div className="grid">
-                  <Field label="2. 주요 추진 내용" span={12} required>
-                    <Area value={s.report.main} onChange={set('report', 'main')} rows={6} />
-                  </Field>
-                  <Field label="3. 결과 및 시사점" span={12}>
-                    <Area value={s.report.result} onChange={set('report', 'result')} rows={5} />
-                  </Field>
-                  <Field label="4. 향후 조치사항" span={12}>
-                    <Area value={s.report.followup} onChange={set('report', 'followup')} rows={4} />
-                  </Field>
-                  <Field label="첨부 메모" span={12} hint="첨부파일 목록 뒤에 덧붙일 설명">
-                    <Text value={s.report.attachNote} onChange={set('report', 'attachNote')} placeholder="예) 현장 사진 3매 별첨" />
-                  </Field>
                 </div>
               </Card>
             </>
