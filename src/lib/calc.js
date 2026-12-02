@@ -21,7 +21,7 @@ export const DEFAULTS = {
     distance: 0, distSource: '', baseDate: '',
     fuelPrice: 1817.68, efficiency: 12.52, unitRate: 350,
     mode: 'efficiency', toll: 0, parking: 0,
-    tollItems: [], parkItems: [], driver: '',
+    tollItems: [], parkItems: [], driver: '', fuelPrice2: '',
   },
   fare: { items: [], publicFare: 0, fareNote: '', note: '' },
   /* fare.items = 운임 내역 행 : { date, mode, from, to, grade, amount, note, card } */
@@ -218,6 +218,32 @@ export function sumItems(list) {
 
 /* ---------- calculation ---------- */
 
+/* 연료비 구간 : 가는 날 · 오는 날 유가가 다르면 2행(편도씩), 아니면 1행(왕복이면 B=2) */
+export function fuelLegs(s) {
+  const car = s.car || {}
+  const trip = s.trip || {}
+  const A = num(car.distance)
+  const round = !!trip.roundTrip
+  const eff = num(car.efficiency)
+  const p1 = num(car.fuelPrice)
+  const p2 = num(car.fuelPrice2)
+  const d1 = dateOnly(trip.startAt)
+  const d2 = dateOnly(trip.endAt)
+  const calc = function (B, price) {
+    if (car.mode === 'unit') return floor10(A * B * num(car.unitRate))
+    return eff > 0 ? floor10((A * B / eff) * price) : 0
+  }
+  const split = car.mode !== 'unit' && round && p2 > 0 && p2 !== p1 && d2 && d2 !== d1
+  if (split) {
+    return [
+      { A: A, B: 1, price: p1, date: d1, fuel: calc(1, p1) },
+      { A: A, B: 1, price: p2, date: d2, fuel: calc(1, p2) },
+    ]
+  }
+  const B = round ? 2 : 1
+  return [{ A: A, B: B, price: p1, date: d1, fuel: calc(B, p1) }]
+}
+
 export function compute(s) {
   const car = s.car || {}
   const allow = s.allow || {}
@@ -227,14 +253,8 @@ export function compute(s) {
   /* ---------- 차량 ---------- */
   const dist = num(car.distance) * (trip.roundTrip ? 2 : 1)
 
-  let fuel = 0
-  if (car.mode === 'unit') {
-    fuel = dist * num(car.unitRate)
-  } else {
-    const eff = num(car.efficiency)
-    fuel = eff > 0 ? (dist / eff) * num(car.fuelPrice) : 0
-  }
-  fuel = floor10(fuel)
+  /* 연료비 : 구간(행)별로 10원 단위 절사한 합 — 운임비 산출내역 양식의 행 구성과 같다 */
+  const fuel = fuelLegs(s).reduce(function (a, g) { return a + g.fuel }, 0)
 
   const toll = (car.tollItems && car.tollItems.length) ? sumItems(car.tollItems) : num(car.toll)
   const parking = (car.parkItems && car.parkItems.length) ? sumItems(car.parkItems) : num(car.parking)

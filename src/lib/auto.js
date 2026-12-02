@@ -291,9 +291,9 @@ export function naverSearchUrl(text) {
   return 'https://map.naver.com/p/search/' + encodeURIComponent(String(text || '').trim())
 }
 
-/* 이미지 파일을 가로 maxW(px) 이하 JPEG 로 줄여 data URL 반환 (저장 용량 절약) */
-export function compressImage(file, maxW, quality) {
-  maxW = maxW || 1000
+/* 이미지 파일을 긴 변 maxEdge(px) 이하 JPEG 로 줄여 data URL 반환 (저장 용량 절약) */
+export function compressImage(file, maxEdge, quality) {
+  maxEdge = maxEdge || 1600
   quality = quality || 0.82
   return new Promise(function (resolve, reject) {
     const fr = new FileReader()
@@ -302,7 +302,7 @@ export function compressImage(file, maxW, quality) {
       const img = new Image()
       img.onerror = function () { reject(new Error('decode')) }
       img.onload = function () {
-        const ratio = img.width > maxW ? maxW / img.width : 1
+        const ratio = Math.min(1, maxEdge / Math.max(img.width, img.height))
         const c = document.createElement('canvas')
         c.width = Math.round(img.width * ratio)
         c.height = Math.round(img.height * ratio)

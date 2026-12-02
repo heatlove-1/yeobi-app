@@ -1,5 +1,6 @@
 import JSZip from 'jszip'
 import { buildHwpx, p, tbl, pic, pageBreak, dataUrlToBytes, imageInfo, CH, AL } from './hwpx.js'
+import { buildFareForm } from './fareForm.js'
 import { compute, won, kDate, fmtDateTime, num, transportMeta, periodKText, ratioLabel, RATIO_WHY, daysText } from './calc.js'
 
 /* column widths in HWPUNIT (A4 text area ~ 42520) */
@@ -568,6 +569,16 @@ export function download(blob, filename) {
 }
 
 export async function makeOne(kind, s, prep) {
+  /* 관외출장 운임비 산출내역 : 차량 이용이면 사용자 양식 틀에 값만 채운다 */
+  if (kind === 'fare' && compute(s).showCar) {
+    const f = await buildFareForm(s)
+    return {
+      blob: f.blob,
+      filename: '관외출장 운임비 산출내역(' + baseName(s) + ').hwpx',
+      imageCount: f.imageCount,
+      skipped: f.skipped || [],
+    }
+  }
   const map = { settlement: docSettlement, fare: docFare, report: docReport }
   const fn = map[kind]
   const useImg = s.opt && s.opt.embedReceipts === false ? false : true
