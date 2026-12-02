@@ -12,6 +12,7 @@ import {
   PLACE_NAMES, estimateDistance,
   loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, autoDays,
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
+  kakaoSearchUrl, naverSearchUrl, OPINET_URL, compressImage,
 } from './lib/auto.js'
 
 /* ============================================================
@@ -303,6 +304,7 @@ export default function App() {
   const [toasts, setToasts] = useState([])
   const [busy, setBusy] = useState('')
   const fileRef = useRef(null)
+  const distRef = useRef(null)
   const jsonRef = useRef(null)
 
   const c = useMemo(() => compute(s), [s])
@@ -616,6 +618,33 @@ export default function App() {
   function delReceipt(i) {
     setS((p) => Object.assign({}, p, { receipts: p.receipts.filter((_, k) => k !== i) }))
   }
+  /* 거리 확인 캡처 : 가로 1000px JPEG 로 줄여 증빙(receipts)에 태그와 함께 추가 */
+  async function addDistanceCapture(files) {
+    const arr = Array.prototype.slice.call(files || [])
+    for (let i = 0; i < arr.length; i++) {
+      const f = arr[i]
+      if (String(f.type).indexOf('image') !== 0) { toast('이미지 파일만 첨부할 수 있습니다.', 'err'); continue }
+      try {
+        const r = await compressImage(f, 1000, 0.82)
+        const label = '거리확인_' + (s.trip.origin || '출발') + '→' + (s.trip.dest || '도착') + '_' + (i + 1) + '.jpg'
+        setS((p) => Object.assign({}, p, {
+          receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: 'distance' }]),
+        }))
+        toast('거리 확인 캡처를 추가했습니다. 문서의 증빙에 그림으로 들어갑니다.')
+      } catch (e) { toast(f.name + ' : 이미지를 읽지 못했습니다.', 'err') }
+    }
+  }
+
+  /* 현재 입력한 유가를 기준단가표에 기준일과 함께 저장 */
+  function keepFuelRate() {
+    const t = s.car.fuelType
+    if (!t || !num(s.car.fuelPrice)) { toast('유종과 유가를 먼저 입력하세요.', 'err'); return }
+    const fuel = Object.assign({}, rates.fuel)
+    fuel[t] = { v: num(s.car.fuelPrice), src: 'user' }
+    patchRates({ fuel: fuel, baseDate: s.car.baseDate || today() })
+    toast(t + ' ' + won(s.car.fuelPrice) + '원/L 을 기준단가표에 저장했습니다.')
+  }
+
   function setOpt(key, v) {
     setS((p) => Object.assign({}, p, { opt: Object.assign({}, p.opt || {}, { [key]: v }) }))
   }
@@ -974,6 +1003,47 @@ export default function App() {
 
                   <div className="divider" />
 
+                  <div className="subhead">지도에서 거리 확인 → 캡처 첨부</div>
+                  <div className="actions">
+                    <a className="btn btn--sm" target="_blank" rel="noreferrer"
+                      href={kakaoSearchUrl(s.trip.origin)}>카카오맵 · 출발지</a>
+                    <a className="btn btn--sm" target="_blank" rel="noreferrer"
+                      href={kakaoSearchUrl(s.trip.dest)}>카카오맵 · 목적지</a>
+                    <a className="btn btn--sm btn--ghost" target="_blank" rel="noreferrer"
+                      href={naverSearchUrl(s.trip.origin)}>네이버지도 · 출발지</a>
+                    <a className="btn btn--sm btn--ghost" target="_blank" rel="noreferrer"
+                      href={naverSearchUrl(s.trip.dest)}>네이버지도 · 목적지</a>
+                  </div>
+                  <Note>
+                    지도에서 <strong>길찾기 → 자동차</strong>로 거리를 확인하고 화면을 캡처한 뒤,
+                    위 <strong>편도 거리</strong>에 km를 입력하고 캡처를 첨부하세요.
+                    캡처는 자동으로 줄여서 문서의 증빙에 그림으로 들어갑니다.
+                  </Note>
+                  <div className="drop" onClick={() => distRef.current && distRef.current.click()}
+                    onDragOver={(e) => { e.preventDefault() }}
+                    onDrop={(e) => { e.preventDefault(); addDistanceCapture(e.dataTransfer.files) }}>
+                    <span className="drop__t">거리 확인 캡처를 끌어다 놓거나 클릭해서 선택</span>
+                    <span className="drop__s">이미지 · 자동 축소(가로 1000px)</span>
+                  </div>
+                  <input ref={distRef} type="file" multiple accept="image/*" className="sr-only"
+                    onChange={(e) => { addDistanceCapture(e.target.files); e.target.value = '' }} />
+                  {(s.receipts || []).some((r) => r.tag === 'distance') ? (
+                    <div className="thumbs">
+                      {s.receipts.map((r, i) => r.tag === 'distance' ? (
+                        <div className="thumb" key={i}>
+                          <div className="thumb__img"><img src={r.data} alt={r.name} /></div>
+                          <div className="thumb__meta">
+                            <span className="thumb__name" title={r.name}>{r.name}</span>
+                            <span className="thumb__size">{fileSize(r.size)}</span>
+                          </div>
+                          <button type="button" className="btn btn--sm btn--ghost" onClick={() => delReceipt(i)}>삭제</button>
+                        </div>
+                      ) : null)}
+                    </div>
+                  ) : null}
+
+                  <div className="divider" />
+
                   <Seg
                     value={s.car.useApi ? 'api' : 'local'}
                     onChange={(v) => up('car', { useApi: v === 'api' })}
@@ -1057,6 +1127,28 @@ export default function App() {
                       </div>
                     </Field>
                   </div>
+
+                  {s.car.mode !== 'unit' ? (
+                    <>
+                      <div className="grid">
+                        <Field label="유가 기준일" span={4} hint="유가를 확인한 날짜(문서·감사 대비)">
+                          <Text type="date" value={s.car.baseDate || ''} onChange={set('car', 'baseDate')} />
+                        </Field>
+                        <div className="field c4">
+                          <label className="label">유가 확인</label>
+                          <a className="btn" target="_blank" rel="noreferrer" href={OPINET_URL}>오피넷에서 확인</a>
+                        </div>
+                        <div className="field c4">
+                          <label className="label">기준단가표 반영</label>
+                          <button type="button" className="btn" onClick={keepFuelRate}>이 유가를 저장</button>
+                        </div>
+                      </div>
+                      <Note>
+                        오피넷에서 기관 규정이 정한 기준(예: 해당 월 평균가)의 유가를 확인해 위 <strong>유가</strong> 칸에 입력하세요.
+                        <strong> 이 유가를 저장</strong>을 누르면 기준일과 함께 기준단가표에 저장되어, 다음에는 자동 입력됩니다.
+                      </Note>
+                    </>
+                  ) : null}
 
                   <div className="formula">
                     {s.car.mode === 'unit'
