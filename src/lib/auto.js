@@ -275,3 +275,46 @@ export function autoDays(startAt, endAt) {
   const days = Math.max(1, diff + 1)
   return { days: days, nights: Math.max(0, days - 1), sameDay: days === 1 }
 }
+
+
+/* ============================================================
+   지도 링크 · 유가 확인 링크 · 캡처 이미지 압축 (API 키 불필요)
+   ============================================================ */
+
+export const OPINET_URL = 'https://www.opinet.co.kr/'
+
+export function kakaoSearchUrl(text) {
+  return 'https://map.kakao.com/?q=' + encodeURIComponent(String(text || '').trim())
+}
+
+export function naverSearchUrl(text) {
+  return 'https://map.naver.com/p/search/' + encodeURIComponent(String(text || '').trim())
+}
+
+/* 이미지 파일을 가로 maxW(px) 이하 JPEG 로 줄여 data URL 반환 (저장 용량 절약) */
+export function compressImage(file, maxW, quality) {
+  maxW = maxW || 1000
+  quality = quality || 0.82
+  return new Promise(function (resolve, reject) {
+    const fr = new FileReader()
+    fr.onerror = function () { reject(new Error('read')) }
+    fr.onload = function () {
+      const img = new Image()
+      img.onerror = function () { reject(new Error('decode')) }
+      img.onload = function () {
+        const ratio = img.width > maxW ? maxW / img.width : 1
+        const c = document.createElement('canvas')
+        c.width = Math.round(img.width * ratio)
+        c.height = Math.round(img.height * ratio)
+        const g = c.getContext('2d')
+        g.fillStyle = '#ffffff'
+        g.fillRect(0, 0, c.width, c.height)
+        g.drawImage(img, 0, 0, c.width, c.height)
+        const data = c.toDataURL('image/jpeg', quality)
+        resolve({ data: data, size: Math.round((data.length - 23) * 0.75) })
+      }
+      img.src = fr.result
+    }
+    fr.readAsDataURL(file)
+  })
+}
