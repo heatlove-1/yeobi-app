@@ -626,7 +626,8 @@ export default function App() {
       if (String(f.type).indexOf('image') !== 0) { toast('이미지 파일만 첨부할 수 있습니다.', 'err'); continue }
       try {
         const r = await compressImage(f, 1000, 0.82)
-        const label = '거리확인_' + (s.trip.origin || '출발') + '→' + (s.trip.dest || '도착') + '_' + (i + 1) + '.jpg'
+        const clean = (v, d) => String(v || d).replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 20) || d
+        const label = '거리확인_' + clean(s.trip.origin, '출발') + '→' + clean(s.trip.dest, '도착') + '_' + Date.now().toString().slice(-5) + (i ? '_' + (i + 1) : '') + '.jpg'
         setS((p) => Object.assign({}, p, {
           receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: 'distance' }]),
         }))
@@ -634,6 +635,36 @@ export default function App() {
       } catch (e) { toast(f.name + ' : 이미지를 읽지 못했습니다.', 'err') }
     }
   }
+
+  /* 클립보드 이미지 붙여넣기(Ctrl+V) : 교통 · 운임 단계 → 거리 캡처, 증빙 단계 → 영수증.
+     텍스트 붙여넣기는 건드리지 않는다. */
+  const pasteRef = useRef(null)
+  pasteRef.current = (files) => {
+    if (step === 2 && showDistance) { addDistanceCapture(files); return true }
+    if (step === 4) {
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+      const named = files.map((f, i) => new File([f], '붙여넣기_' + stamp + '_' + (i + 1) + '.png', { type: f.type || 'image/png' }))
+      addFiles(named)
+      return true
+    }
+    return false
+  }
+  useEffect(() => {
+    function onPaste(e) {
+      const items = (e.clipboardData && e.clipboardData.items) || []
+      const files = []
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].kind === 'file' && String(items[i].type).indexOf('image') === 0) {
+          const f = items[i].getAsFile()
+          if (f) files.push(f)
+        }
+      }
+      if (!files.length) return
+      if (pasteRef.current && pasteRef.current(files)) e.preventDefault()
+    }
+    window.addEventListener('paste', onPaste)
+    return () => window.removeEventListener('paste', onPaste)
+  }, [])
 
   /* 현재 입력한 유가를 기준단가표에 기준일과 함께 저장 */
   function keepFuelRate() {
@@ -1022,8 +1053,8 @@ export default function App() {
                   <div className="drop" onClick={() => distRef.current && distRef.current.click()}
                     onDragOver={(e) => { e.preventDefault() }}
                     onDrop={(e) => { e.preventDefault(); addDistanceCapture(e.dataTransfer.files) }}>
-                    <span className="drop__t">거리 확인 캡처를 끌어다 놓거나 클릭해서 선택</span>
-                    <span className="drop__s">이미지 · 자동 축소(가로 1000px)</span>
+                    <span className="drop__t">캡처 후 여기서 Ctrl+V 로 붙여넣기 · 끌어다 놓기 · 클릭해 선택</span>
+                    <span className="drop__s">이미지 · 자동 축소(가로 1000px) · 이 단계에서는 화면 어디서든 Ctrl+V 가능</span>
                   </div>
                   <input ref={distRef} type="file" multiple accept="image/*" className="sr-only"
                     onChange={(e) => { addDistanceCapture(e.target.files); e.target.value = '' }} />
@@ -1516,7 +1547,7 @@ export default function App() {
                   onDragOver={(e) => { e.preventDefault() }}
                   onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files) }}
                 >
-                  <span className="drop__t">영수증 파일을 끌어다 놓거나 클릭해서 선택</span>
+                  <span className="drop__t">영수증 파일을 끌어다 놓거나 클릭해서 선택 · 캡처는 Ctrl+V</span>
                   <span className="drop__s">이미지 · PDF · 1개당 6MB 이하</span>
                 </div>
                 <input ref={fileRef} type="file" multiple className="sr-only"
