@@ -32,7 +32,7 @@ function run(text, cp) {
   return '<hp:run charPrIDRef="' + c + '"><hp:t>' + esc(text) + '</hp:t></hp:run>'
 }
 
-function lseg(vp, size, horz) {
+export function lseg(vp, size, horz) {
   return '<hp:linesegarray><hp:lineseg textpos="0" vertpos="' + vp + '" vertsize="' + size +
     '" textheight="' + size + '" baseline="' + Math.round(size * 0.85) + '" spacing="600" horzpos="0" horzsize="' +
     horz + '" flags="393216"/></hp:linesegarray>'
@@ -146,14 +146,14 @@ function dataRows(s, c) {
 
 /* ---------- 그림 ---------- */
 
-function fit(info, maxW, maxH) {
+export function fit(info, maxW, maxH) {
   let w = maxW
   let h = Math.round(maxW * info.h / info.w)
   if (h > maxH) { h = maxH; w = Math.round(maxH * info.w / info.h) }
   return { w: Math.max(w, 1000), h: Math.max(h, 1000) }
 }
 
-function picXml(binId, w, h) {
+export function picXml(binId, w, h) {
   const cx = Math.round(w / 2)
   const cy = Math.round(h / 2)
   const a = nid()
@@ -185,7 +185,7 @@ function picPara(bin, maxW, maxH, horz, pp) {
 }
 
 /* 증빙(receipts)에서 그림으로 넣을 수 있는 것을 종류별로 가른다. */
-function collectImages(s) {
+export function collectImages(s) {
   const list = s.receipts || []
   const dist = []
   const fuel = []

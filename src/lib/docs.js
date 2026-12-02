@@ -1,6 +1,8 @@
 import JSZip from 'jszip'
 import { buildHwpx, p, tbl, pic, pageBreak, dataUrlToBytes, imageInfo, CH, AL } from './hwpx.js'
 import { buildFareForm } from './fareForm.js'
+import { neisReport } from './neis.js'
+import { buildSettleForm } from './settleForm.js'
 import { compute, won, kDate, fmtDateTime, num, transportMeta, periodKText, ratioLabel, RATIO_WHY, daysText } from './calc.js'
 
 /* column widths in HWPUNIT (A4 text area ~ 42520) */
@@ -332,6 +334,60 @@ function detailLines(s, c) {
   return out
 }
 
+/* 사용자 양식(별지 제3호서식) 틀에 채울 값 */
+export function settleModel(s) {
+  const c = compute(s)
+  const allow = s.allow || {}
+  const basic = s.basic || {}
+
+  function remark(note, card, ratio) {
+    const out = []
+    if (card) out.push('법인카드 일괄결제')
+    const rl = ratioLabel(ratio)
+    if (rl && !allow.appliedRateCol) {
+      out.push('× ' + rl + (RATIO_WHY[ratio] ? ' (' + RATIO_WHY[ratio] + ')' : ''))
+    }
+    if (String(note || '').trim()) out.push(String(note).trim())
+    return out
+  }
+  function fixed(days, unit, rate, claim, note, card, ratio) {
+    const has = num(days) > 0
+    return {
+      days: has ? daysText(days, unit) : '-',
+      unit: has ? won(rate) + '원' : '-',
+      claim: has ? won(claim) + '원' : '-',
+      remark: remark(note, card, ratio),
+    }
+  }
+  const legs = (c.legs || []).map(function (g) {
+    return {
+      date: kDate(g.date), mode: g.mode || '', from: g.from || '', to: g.to || '',
+      grade: g.grade || '', amount: won(g.amount) + '원', note: g.note || '',
+    }
+  })
+  const d = String(basic.applyDate || '').slice(0, 10)
+  const dateLong = d.length === 10
+    ? Number(d.slice(0, 4)) + '년  ' + Number(d.slice(5, 7)) + '월  ' + Number(d.slice(8, 10)) + '일'
+    : d
+  return {
+    org: basic.org || '', dept: basic.dept || '', rank: basic.rank || '', name: basic.name || '',
+    period: periodText(s), dest: s.trip.dest || '', purpose: s.trip.purpose || '',
+    fixed: [
+      fixed(allow.lodgeNights, '박', c.lodgeShown, c.lodge, allow.lodgeNote, allow.lodgeCard, allow.lodgeRatio),
+      fixed(allow.mealDays, '일', c.mealShown, c.meal, allow.mealNote, allow.mealCard, allow.mealRatio),
+      fixed(allow.dailyDays, '일', c.dailyShown, c.daily, allow.dailyNote, allow.dailyCard, allow.dailyRatio),
+    ],
+    legs: legs,
+    transport: won(c.transport) + '원',
+    gross: won(c.gross) + '원',
+    card: c.cardClaim > 0 ? won(c.cardClaim) : '',
+    personal: won(c.personal),
+    total: won(c.total),
+    dateLong: dateLong,
+    detail: detailLines(s, c),
+  }
+}
+
 /* ============================================================
    2. 관외출장 운임비 산출내역
    ============================================================ */
@@ -503,45 +559,26 @@ export function docFare(s, prep) {
    ============================================================ */
 
 export function docReport(s, prep) {
+  /* 나이스 출장보고서 출력물과 같은 구성 : 출장지 · 출장기간 / 1. 출장목적 / 2. 출장내용(가~라) */
+  const n = neisReport(s)
   let b = ''
   b += p('')
-  b += tbl([
-    [label('출장자'), cell([s.basic.dept, s.basic.rank, s.basic.name].filter(Boolean).join(' ')), label('작성일'), cell(kDate(s.basic.applyDate))],
-    [label('동행자'), { t: companionText(s), colspan: 3, align: AL.just }],
-    [label('출장기간'), { t: periodText(s), colspan: 3, align: AL.center }],
-    [label('출장장소'), { t: s.trip.dest || '', colspan: 3, align: AL.center }],
-    [label('출장목적'), { t: s.trip.purpose || '', colspan: 3, align: AL.just }],
-  ], W4, 1)
-
+  b += tbl([[
+    label('출장지'), cell(n.place), label('출장기간'),
+    cell(n.periodFrom ? n.periodFrom + '부터 (' + n.days + '일간)' + (n.periodTo && n.days > 1 ? ' ' + n.periodTo + '까지' : '') : ''),
+  ]], W4, 1)
   b += p('')
-  b += p('1. 출장 개요', CH.h2, AL.head)
-  b += p(s.trip.detail || s.trip.purpose || '', CH.body, AL.just)
-
+  b += p('1. 출장목적 : ' + n.purpose, CH.h2, AL.head)
+  b += p('2. 출장내용', CH.h2, AL.head)
+  for (let i = 0; i < n.lines.length; i++) b += p(n.lines[i].text, CH.body, AL.just)
   b += p('')
-  b += p('2. 주요 추진 내용', CH.h2, AL.head)
-  b += p(s.report.main || '', CH.body, AL.just)
-
   b += p('')
-  b += p('3. 결과 및 시사점', CH.h2, AL.head)
-  b += p(s.report.result || '', CH.body, AL.just)
-
+  b += p('위와 같이 보고합니다.', CH.body, AL.center)
   b += p('')
-  b += p('4. 향후 조치사항', CH.h2, AL.head)
-  b += p(s.report.followup || '', CH.body, AL.just)
-
-  if (String(s.report.refs || '').trim()) {
-    b += p('')
-    b += p('5. 참고자료 요약', CH.h2, AL.head)
-    b += p(s.report.refs, CH.body, AL.just)
-  }
-
+  b += p(n.reportDate, CH.body, AL.center)
   b += p('')
-  b += p('○ 첨부', CH.h2, AL.head)
-  b += p(receiptList(s) + (String(s.report.attachNote || '').trim() ? '\n' + s.report.attachNote : ''), CH.body, AL.just)
-  b += p('')
-  b += p('보고자 : ' + (s.basic.name || '') + '  (서명)', CH.body, AL.right)
-  b += imagePages(prep, '○ 증빙 및 참고 이미지')
-  return { title: '출장보고서', body: b, bins: (prep && prep.bins) || [] }
+  b += p('출장자 직 ' + n.rank + '    성명 ' + n.name, CH.body, AL.center)
+  return { title: '출장보고서', body: b, bins: [] }
 }
 
 /* ============================================================
@@ -569,6 +606,16 @@ export function download(blob, filename) {
 }
 
 export async function makeOne(kind, s, prep) {
+  /* 여비정산 신청서 : 사용자 양식(별지 제3호서식) 틀에 값만 채운다 */
+  if (kind === 'settlement') {
+    const f = await buildSettleForm(s, settleModel(s))
+    return {
+      blob: f.blob,
+      filename: '여비정산 신청서(' + baseName(s) + ').hwpx',
+      imageCount: f.imageCount,
+      skipped: f.skipped || [],
+    }
+  }
   /* 관외출장 운임비 산출내역 : 차량 이용이면 사용자 양식 틀에 값만 채운다 */
   if (kind === 'fare' && compute(s).showCar) {
     const f = await buildFareForm(s)

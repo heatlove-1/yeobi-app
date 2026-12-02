@@ -36,7 +36,7 @@ export const DEFAULTS = {
     cardClaim: 0, deductPrepaid: 0,
   },
   receipts: [],
-  report: { refs: '', main: '', result: '', followup: '', attachNote: '' },
+  report: { refs: '', main: '', result: '', followup: '', attachNote: '', attendees: '' },
   opt: { embedReceipts: true },
 }
 
