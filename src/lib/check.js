@@ -5,7 +5,7 @@
    step  : 고치러 이동할 단계 번호 (App.jsx 의 STEPS 순서)
    ------------------------------------------------------------ */
 
-import { num, dateOnly, won, compute } from './calc.js'
+import { num, dateOnly, won, compute, ratioOdd } from './calc.js'
 import { autoDays } from './auto.js'
 
 export const STEP = { basic: 0, trip: 1, car: 2, allow: 3, receipt: 4, report: 5, out: 6 }
@@ -105,6 +105,13 @@ export function checkState(s, c0) {
   if (ad && ad.sameDay && al.mealRatio === '1/3') {
     add('info', STEP.allow, '당일 출장이라 식비를 1/3 으로 자동 적용했습니다. 기관 규정과 맞는지 확인하세요.')
   }
+  ;[['lodge', '숙박비', al.lodgeRatio, al.lodgeNights, '숙박 제공 시 미지급'],
+    ['meal', '식비', al.mealRatio, al.mealDays, '식사 제공 시 2/3 · 1/3 · 미지급'],
+    ['daily', '일비', al.dailyRatio, al.dailyDays, '공용차량 · 임차차량 이용 시 1/2']].forEach(function (it) {
+    if (num(it[3]) > 0 && ratioOdd(it[0], it[2])) {
+      add('warn', STEP.allow, it[1] + ' 감액이 ' + it[2] + ' 로 되어 있습니다. ' + it[1] + '에는 없는 감액입니다(' + it[1] + ' : ' + it[4] + '). 감액 칸을 다시 골라 주세요.')
+    }
+  })
   if (num(al.lodgeNights) === 0 && num(al.dailyDays) === 0) add('warn', STEP.allow, '일비 · 식비 · 숙박비 일수가 모두 0 입니다.')
   const claimable = c.gross - num(al.deductPrepaid)
   if (num(al.deductPrepaid) > c.gross && c.gross > 0) {

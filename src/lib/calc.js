@@ -170,6 +170,50 @@ export const RATIO_WHY = {
   '0/1': '전액 제공',
 }
 
+/* 항목별 감액 목록 : 항목마다 해당하는 감액만 보여 준다.
+   - 숙박비 : 숙박을 제공받으면 미지급
+   - 식비   : 식사 제공 횟수에 따라 2/3 · 1/3 · 미지급
+   - 일비   : 공용차량 · 임차차량 이용 시 1/2 (식사 제공과는 관계없음) */
+export const RATIOS_BY = {
+  lodge: [
+    { v: '1/1', t: '전액 (1/1)', why: '' },
+    { v: '0/1', t: '미지급 (숙박 제공)', why: '숙박 제공' },
+  ],
+  meal: [
+    { v: '1/1', t: '전액 (1/1)', why: '' },
+    { v: '2/3', t: '2/3 (1식 제외)', why: '1식 제공' },
+    { v: '1/3', t: '1/3 (1식만)', why: '1식만 본인 부담' },
+    { v: '0/1', t: '미지급 (식사 모두 제공)', why: '식사 제공' },
+  ],
+  daily: [
+    { v: '1/1', t: '전액 (1/1)', why: '' },
+    { v: '1/2', t: '1/2 (공용차량 · 임차차량 이용)', why: '공용차량 · 임차차량 이용' },
+    { v: '0/1', t: '미지급 (0)', why: '미지급' },
+  ],
+}
+
+/* 그 항목의 목록에 없는 비율인지 (이전 버전에서 잘못 고른 값 등) */
+export function ratioOdd(kind, v) {
+  const list = RATIOS_BY[kind] || RATIOS
+  const cur = String(v || '1/1')
+  return !list.some(function (r) { return r.v === cur })
+}
+
+/* 화면 목록. 이미 저장된 값이 목록에 없으면 숨기지 않고 "확인 필요"로 함께 보여 준다 (금액과 화면이 어긋나지 않게) */
+export function ratioOptions(kind, current) {
+  const list = (RATIOS_BY[kind] || RATIOS).slice()
+  const cur = String(current || '1/1')
+  if (ratioOdd(kind, cur)) list.push({ v: cur, t: cur + ' (이 항목에 없는 감액 · 확인 필요)', why: '' })
+  return list
+}
+
+/* 문서 비고에 쓰는 감액 사유 */
+export function ratioWhy(kind, v) {
+  const cur = String(v || '1/1')
+  const hit = (RATIOS_BY[kind] || []).filter(function (r) { return r.v === cur })[0]
+  return hit ? hit.why : (RATIO_WHY[cur] || '')
+}
+
 export function parseRatio(v) {
   const t = String(v === undefined || v === null ? '1/1' : v).trim()
   const m = t.match(/^(-?\d+(?:\.\d+)?)\s*\/\s*(-?\d+(?:\.\d+)?)$/)

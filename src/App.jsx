@@ -6,7 +6,7 @@ import {
   isSharedMode, setSharedMode, wipeAllData,
   fetchDistanceKakao, fileSize,
   TRANSPORTS, transportMeta, transportKind,
-  RATIOS, dateOnly,
+  RATIOS, ratioOptions, dateOnly,
 } from './lib/calc.js'
 import { downloadOne, downloadBundle, openPrintView, download, prepareImages } from './lib/docs.js'
 import {
@@ -254,7 +254,7 @@ function Items({ items, onAdd, onSet, onDel, label, ph }) {
 }
 
 
-function AllowRow({ name, unit, days, rate, ratio, claim, card, onDays, onRate, onRatio, onCard }) {
+function AllowRow({ kind, name, unit, days, rate, ratio, claim, card, onDays, onRate, onRatio, onCard }) {
   return (
     <div className="row allowrow">
       <span className="allowrow__name">{name}</span>
@@ -271,7 +271,7 @@ function AllowRow({ name, unit, days, rate, ratio, claim, card, onDays, onRate, 
         <span className="inputgroup__unit">원</span>
       </div>
       <select className="select" value={ratio || '1/1'} onChange={(e) => onRatio(e.target.value)}>
-        {RATIOS.map((r) => <option key={r.v} value={r.v}>{r.t}</option>)}
+        {ratioOptions(kind, ratio).map((r) => <option key={r.v} value={r.v}>{r.t}</option>)}
       </select>
       <div className="inputgroup">
         <input className="input input--num" readOnly value={won(claim)} />
@@ -1320,7 +1320,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.2</span>
+          <span className="brand__ver">v7.2.1</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -2119,7 +2119,7 @@ export default function App() {
                   </div>
                   <div className="rows">
                     <AllowRow
-                      name="숙박비 ⒜" unit="박"
+                      kind="lodge" name="숙박비 ⒜" unit="박"
                       days={s.allow.lodgeNights} rate={s.allow.lodgeRate}
                       ratio={s.allow.lodgeRatio} claim={c.lodge} card={s.allow.lodgeCard}
                       onDays={(v) => up('allow', { lodgeNights: v, autoDays: false })}
@@ -2128,7 +2128,7 @@ export default function App() {
                       onCard={(v) => up('allow', { lodgeCard: v })}
                     />
                     <AllowRow
-                      name="식 비 ⒝" unit="일"
+                      kind="meal" name="식 비 ⒝" unit="일"
                       days={s.allow.mealDays} rate={s.allow.mealRate}
                       ratio={s.allow.mealRatio} claim={c.meal} card={s.allow.mealCard}
                       onDays={(v) => up('allow', { mealDays: v, autoDays: false })}
@@ -2137,7 +2137,7 @@ export default function App() {
                       onCard={(v) => up('allow', { mealCard: v })}
                     />
                     <AllowRow
-                      name="일 비 ⒞" unit="일"
+                      kind="daily" name="일 비 ⒞" unit="일"
                       days={s.allow.dailyDays} rate={s.allow.dailyRate}
                       ratio={s.allow.dailyRatio} claim={c.daily} card={s.allow.dailyCard}
                       onDays={(v) => up('allow', { dailyDays: v, autoDays: false })}
@@ -2183,13 +2183,14 @@ export default function App() {
                       <Text value={s.allow.mealNote} onChange={set('allow', 'mealNote')} placeholder="예) 조식·석식 제공" />
                     </Field>
                     <Field label="일비 비고" span={6}>
-                      <Text value={s.allow.dailyNote} onChange={set('allow', 'dailyNote')} placeholder="예) 차량 임차 1/2 적용" />
+                      <Text value={s.allow.dailyNote} onChange={set('allow', 'dailyNote')} placeholder="예) 공용차량 이용 1/2 적용" />
                     </Field>
                   </div>
 
                   <Note>
                     <strong>감액</strong> 칸은 「공무원여비규정」에 따른 감액 적용입니다.
-                    {' '}식사를 1식 제공받으면 식비 <strong>2/3</strong>, 차량을 제공받거나 임차하면 일비 <strong>1/2</strong>를 고르면 됩니다.
+                    {' '}항목마다 해당하는 감액만 목록에 나옵니다. 식사를 제공받으면 <strong>식비</strong>를 2/3 · 1/3 으로,
+                    {' '}공용차량을 이용하거나 차량을 임차하면 <strong>일비</strong>를 1/2 로 고릅니다. 일비는 식사 제공과 관계없습니다.
                     {' '}<strong>카드</strong>를 켜면 그 항목은 법인카드 일괄결제로 처리되어 청구액이 0원이 되고 비고에 자동 표기됩니다.
                   </Note>
                 </div>
