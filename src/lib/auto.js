@@ -198,7 +198,7 @@ export const RATE_DEFAULTS = {
   unitRate: 350,
   daily: 25000,
   meal: 25000,
-  lodge: { '서울특별시': 100000, '광역시 · 특례시': 80000, '그 외 지역': 70000 },
+  lodge: { '서울특별시': 100000, '광역시': 80000, '그 외 지역': 70000 },
 }
 
 export const CAR_TYPES = Object.keys(RATE_DEFAULTS.car)
@@ -237,7 +237,12 @@ export function loadRates() {
   if (saved.unitRate !== undefined) base.unitRate = saved.unitRate
   if (saved.daily !== undefined) base.daily = saved.daily
   if (saved.meal !== undefined) base.meal = saved.meal
-  if (saved.lodge) base.lodge = Object.assign({}, base.lodge, saved.lodge)
+  if (saved.lodge) {
+    /* 예전 이름('광역시 · 특례시')으로 저장된 단가는 '광역시'로 옮긴다 */
+    const lodge = Object.assign({}, saved.lodge)
+    if (lodge[OLD_METRO] !== undefined) { if (lodge['광역시'] === undefined) lodge['광역시'] = lodge[OLD_METRO]; delete lodge[OLD_METRO] }
+    base.lodge = Object.assign({}, base.lodge, lodge)
+  }
   return base
 }
 
@@ -263,12 +268,20 @@ export function carPreset(rates, carType) {
   }
 }
 
+/* 숙박비 상한 지역 (공무원 여비 규정 별표 2 : 서울특별시 · 광역시 · 그 밖의 지역)
+   광역시는 부산 · 대구 · 인천 · 광주 · 대전 · 울산 여섯 곳뿐이다. 세종특별자치시 · 제주 · 수원 등 특례시는 그 밖의 지역. */
+export const OLD_METRO = '광역시 · 특례시'
+export const METRO_CITIES = ['부산', '대구', '인천', '광주', '대전', '울산']
+export function lodgeAreaName(v) { return v === OLD_METRO ? '광역시' : v }
 export function lodgeAreaOf(dest) {
+  const raw = String(dest || '')
   const t = normalize(dest)
   if (t.indexOf('서울') >= 0) return '서울특별시'
-  const metro = ['부산', '대구', '인천', '광주', '대전', '울산', '수원', '용인', '고양', '창원']
-  for (let i = 0; i < metro.length; i++) {
-    if (t.indexOf(metro[i]) >= 0) return '광역시 · 특례시'
+  for (let i = 0; i < METRO_CITIES.length; i++) {
+    if (t.indexOf(METRO_CITIES[i]) < 0) continue
+    /* 경기도 광주시는 광역시가 아니다 */
+    if (METRO_CITIES[i] === '광주' && /경기/.test(raw) && !/광주광역시/.test(raw)) continue
+    return '광역시'
   }
   return '그 외 지역'
 }

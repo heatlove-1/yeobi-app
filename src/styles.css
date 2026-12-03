@@ -863,3 +863,9 @@ details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}
 .signpad__bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; max-width: 560px; margin-top: 8px; }
 .signpad__saved { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
 .signpad__saved img { height: 72px; max-width: 280px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+
+/* ---------- 거리 캡처 방법 안내 ---------- */
+.caphelp { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; background: var(--surface, #fff); display: grid; gap: 10px; }
+.caphelp__fig { width: 100%; max-width: 560px; height: auto; display: block; }
+.caphelp__list { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.65; }
+.caphelp__list li { margin: 2px 0; }

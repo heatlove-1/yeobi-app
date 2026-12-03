@@ -317,7 +317,8 @@ export function compute(s) {
 
   /* ---------- 차량 ---------- */
   const upKm = num(car.distance)
-  const dist = upKm + (trip.roundTrip ? (num(car.distBack) > 0 ? num(car.distBack) : upKm) : 0)
+  /* 57.9 + 69.4 = 127.30000000000001 같은 소수 오차가 화면 · 문서에 나오지 않게 다듬는다 */
+  const dist = Math.round((upKm + (trip.roundTrip ? (num(car.distBack) > 0 ? num(car.distBack) : upKm) : 0)) * 100) / 100
 
   /* 연료비 : 구간(행)별로 10원 단위 절사한 합 — 운임비 산출내역 양식의 행 구성과 같다 */
   const fuel = fuelLegs(s).reduce(function (a, g) { return a + g.fuel }, 0)
@@ -490,6 +491,7 @@ export function loadState() {
     else if (typeof base[k] === 'object') base[k] = Object.assign({}, base[k], saved[k])
     else base[k] = saved[k]
   })
+  if (base.allow && base.allow.lodgeArea === '광역시 · 특례시') base.allow.lodgeArea = '광역시'
   return base
 }
 

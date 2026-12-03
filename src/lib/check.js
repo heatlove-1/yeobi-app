@@ -6,6 +6,7 @@
    ------------------------------------------------------------ */
 
 import { num, dateOnly, won, compute, ratioOdd } from './calc.js'
+import { estimateDistance } from './auto.js'
 import { autoDays } from './auto.js'
 
 export const STEP = { basic: 0, trip: 1, car: 2, allow: 3, receipt: 4, report: 5, out: 6 }
@@ -53,9 +54,17 @@ export function checkState(s, c0) {
 
   /* ----- 교통 · 운임 ----- */
   if (c.showCar) {
+    const viaSet = String(car.via1 || car.via2 || '').trim() !== ''
     if (num(car.distance) <= 0) add('err', STEP.car, '편도 거리가 0km 입니다. 거리를 입력하세요.')
     else if (car.distSource === 'estimate') {
       add('warn', STEP.car, '거리 ' + num(car.distance) + 'km 는 좌표표 추정값입니다. 지도 확인 후 "이 경로 거리 저장"을 눌러 확정하세요.')
+    } else if (num(car.distance) < 2 && !viaSet) {
+      add('warn', STEP.car, '편도 거리가 ' + num(car.distance) + 'km 입니다. 캡처에서 잘못 읽은 값일 수 있으니 지도 화면의 총 거리와 대조하세요.')
+    } else {
+      const est = viaSet ? null : estimateDistance(s.trip.origin, s.trip.dest)
+      if (est && est.km > 0 && (num(car.distance) < est.km * 0.4 || num(car.distance) > est.km * 2.5)) {
+        add('warn', STEP.car, '편도 거리 ' + num(car.distance) + 'km 가 출발지–목적지 추정 거리(약 ' + Math.round(est.km) + 'km)와 크게 다릅니다. 지도 화면의 총 거리와 대조하세요.')
+      }
     }
     if (car.distSource === 'ocr') {
       add('info', STEP.car, '거리 ' + num(car.distance) + 'km 는 캡처에서 자동 인식한 값입니다. 캡처 화면의 거리와 같은지 한 번 대조하세요.')

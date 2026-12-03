@@ -11,7 +11,7 @@ import {
 import { downloadOne, downloadBundle, openPrintView, download, prepareImages } from './lib/docs.js'
 import {
   PLACE_NAMES, estimateDistance,
-  loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, autoDays,
+  loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, lodgeAreaName, autoDays,
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
   kakaoSearchUrl, naverSearchUrl, OPINET_URL, OPINET_AVG_URL, compressImage,
   fuelUnits, kakaoRouteUrl, EV_PRICE_URL, H2_PRICE_URL, HIPASS_URL, EX_URL,
@@ -351,6 +351,49 @@ function SignPad({ value, onChange, onError }) {
   )
 }
 
+/* 거리 캡처 방법 안내 */
+function CaptureHelp() {
+  return (
+    <div className="caphelp">
+      <svg viewBox="0 0 560 190" role="img" aria-label="길찾기 결과 화면에서 총 거리가 적힌 줄을 캡처하는 그림" className="caphelp__fig">
+        <rect x="1" y="1" width="558" height="188" rx="8" fill="var(--bg)" stroke="var(--line)" />
+        <rect x="12" y="12" width="196" height="166" rx="6" fill="#fff" stroke="var(--line)" />
+        <rect x="24" y="24" width="172" height="16" rx="3" fill="var(--bg)" stroke="var(--line)" />
+        <rect x="24" y="44" width="172" height="16" rx="3" fill="var(--bg)" stroke="var(--line)" />
+        <text x="30" y="36" fontSize="9" fill="var(--muted)">출발지</text>
+        <text x="30" y="56" fontSize="9" fill="var(--muted)">도착지</text>
+        <text x="24" y="92" fontSize="16" fontWeight="700" fill="var(--ink)">1시간 26분</text>
+        <text x="112" y="92" fontSize="11" fill="var(--muted)">69.4km</text>
+        <rect x="106" y="78" width="50" height="20" rx="5" fill="none" stroke="#d92d20" strokeWidth="2" />
+        <text x="24" y="110" fontSize="8.5" fill="var(--muted)">통행료 약 0원 · 택시비 … · 주유비 …</text>
+        <line x1="24" y1="122" x2="196" y2="122" stroke="var(--line)" />
+        <text x="24" y="138" fontSize="9" fill="var(--muted)">① 출발지</text>
+        <text x="24" y="154" fontSize="9" fill="var(--muted)">② ○○교차로 11.9km 이동</text>
+        <text x="24" y="170" fontSize="9" fill="var(--muted)">③ ○○IC 우회전</text>
+        <rect x="6" y="6" width="208" height="178" rx="8" fill="none" stroke="var(--accent)" strokeWidth="1.5" strokeDasharray="5 4" />
+        <rect x="222" y="12" width="326" height="166" rx="6" fill="#eef2ea" stroke="var(--line)" />
+        <path d="M240 150 C300 90 360 130 420 60 S520 50 540 30" fill="none" stroke="#fff" strokeWidth="5" />
+        <path d="M240 150 C300 90 360 130 420 60 S520 50 540 30" fill="none" stroke="var(--accent)" strokeWidth="2" />
+        <text x="470" y="150" fontSize="11" fill="var(--muted)" textAnchor="middle">지도</text>
+        <text x="262" y="34" fontSize="10" fill="#d92d20" fontWeight="700">← 빨간 칸의 총 거리가 보여야 읽습니다</text>
+        <text x="262" y="50" fontSize="10" fill="var(--accent)">← 파란 점선(왼쪽 결과)만 잡아도 충분합니다</text>
+      </svg>
+      <ol className="caphelp__list">
+        <li><b>카카오맵 · 상행</b> 버튼을 누르면 출발 · 도착이 입력된 자동차 길찾기 결과가 열립니다.</li>
+        <li>왼쪽 결과에 <b>"1시간 26분 69.4km"</b>처럼 소요 시간과 <b>총 거리</b>가 한 줄에 보이는지 확인합니다. 접혀 있으면 추천 경로를 눌러 펼칩니다.</li>
+        <li><b>Win + Shift + S</b>(맥은 Shift + ⌘ + 4)로 그 줄이 들어가게 캡처합니다. 왼쪽 결과 부분만 잡아도 되고 전체 화면도 됩니다.</li>
+        <li>이 화면으로 돌아와 <b>Ctrl + V</b>. 왕복이면 하행 버튼으로 연 화면도 같은 방법으로 한 번 더 붙여넣습니다.</li>
+      </ol>
+      <div className="help">
+        <b>잘 안 읽힐 때</b> — 거리 숫자는 작은 회색 글씨라, 브라우저를 축소해 두었거나 화면을 휴대폰으로 찍은 사진이면 읽지 못합니다.
+        카카오맵 창에서 <b>Ctrl + +</b> 로 125~150% 확대한 뒤 다시 캡처해 보세요.
+        처음 한 번은 인식 데이터를 내려받느라 10~30초 걸리고, 인터넷이 막힌 곳에서는 자동 인식이 되지 않습니다.
+        읽은 값이 이상하면 자동으로 넣지 않고 후보로만 보여 주니, 맞는 값을 누르거나 아래 <b>직접 입력 · 경유지 · 고급</b>에서 거리를 적으면 됩니다.
+      </div>
+    </div>
+  )
+}
+
 function Switch({ checked, onChange, text }) {
   return (
     <label className="switch">
@@ -591,7 +634,7 @@ const STEPS = [
   { id: 'out', label: '문서 생성', hint: 'HWPX 다운로드' },
 ]
 
-const RANKS = ['장학관', '장학사', '교육연구관', '교육연구사', '사무관', '주사', '주사보', '교사', '기타']
+const RANKS = ['장학관', '장학사', '교육연구관', '교육연구사', '사무관', '주무관', '교장', '교감', '교사', '주사', '주사보', '기타']
 
 /* ============================================================
    App
@@ -725,6 +768,7 @@ export default function App() {
      캡처를 올리면 "47.1km" 같은 값을 읽어 상행 거리에 바로 넣는다.
      둘째 캡처(왕복)는 하행으로, 경유지가 있으면 비어 있는 구간에 넣는다. 아래 버튼으로 옮길 수 있다. */
   const [ocr, setOcr] = useState(null)
+  const [distHelp, setDistHelp] = useState(false)
 
   function applyKm(km, target) {
     setS((pv) => {
@@ -764,7 +808,11 @@ export default function App() {
     setOcr({ busy: true, progress: 0, name: name })
     try {
       const mod = await import('./lib/ocr.js')
-      const r = await mod.recognizeRoute(dataUrl, (p) => setOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng')
+      /* 출발지–목적지 추정 거리 : 읽은 값이 터무니없으면(지도 축척 · 구간 거리 등) 자동 입력하지 않으려고 쓴다. 경유지가 있으면 구간 거리라 쓰지 않는다. */
+      const hasVia = [s.car.via1, s.car.via2].some((v) => String(v || '').trim())
+      const est = hasVia ? null : estimateDistance(s.trip.origin, s.trip.dest)
+      const expected = est && est.km > 0 ? est.km : 0
+      const r = await mod.recognizeRoute(dataUrl, (p) => setOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng', { expected: expected })
       if (!r.kms.length && !rerouted && mod.looksLikeFuelText(r.text)) {
         /* 지도 자리에 오피넷 화면을 붙여넣은 경우 : 유가 캡처로 옮겨 읽는다 */
         setOcr(null)
@@ -774,22 +822,32 @@ export default function App() {
         return
       }
       if (!r.kms.length) {
-        setOcr({ busy: false, name: name, kms: [], tolls: r.tolls, error: '캡처에서 거리(km)를 찾지 못했습니다. 거리 숫자(예: 69.4km)가 크게 보이게 다시 캡처하거나 직접 입력하세요.' })
-        toast('거리를 읽지 못했습니다. 직접 입력하세요.', 'err')
+        setOcr({ busy: false, name: name, kms: [], tolls: r.tolls, error: '캡처에서 거리(km)를 찾지 못했습니다. 길찾기 결과의 "○시간 ○분 · 69.4km" 줄이 보이게 다시 캡처하거나 거리를 직접 입력하세요.' })
+        setDistHelp(true)
+        toast('거리를 읽지 못했습니다. 캡처 방법을 확인하거나 직접 입력하세요.', 'err')
         return
       }
       if (r.refined) {
         /* 캡처 속 출발 · 도착 순서로 상행/하행을 스스로 구분한다 (경유지가 있으면 구간 순서대로) */
-        const hasVia = [s.car.via1, s.car.via2].some((v) => String(v || '').trim())
         const dir = hasVia ? null : mod.detectDirection(r.text, s.trip.origin, s.trip.dest)
         const target = dir === 'back' && !s.trip.roundTrip ? 'auto' : (dir || 'auto')
+        /* 하행(도착→출발) 화면만 올린 경우 : 상행이 아직 확인된 값이 아니면 같은 거리로 채워 둔다 */
+        const upOpen = !(num(s.car.distance) > 0) || s.car.distSource === 'estimate'
+        const both = target === 'back' && upOpen
+        if (both) applyKm(r.kms[0], 'up')
         applyKm(r.kms[0], target)
         setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: true })
-        toast('캡처에서 ' + r.kms[0] + 'km 를 인식해 ' + (dir === 'back' && s.trip.roundTrip ? '하행' : dir === 'up' ? '상행' : '거리') + '에 넣었습니다. 화면과 같은지 확인하세요.')
+        toast(both
+          ? '하행(도착→출발) 화면에서 ' + r.kms[0] + 'km 를 읽었습니다. 상행도 같은 거리로 두었으니, 다르면 상행 화면도 붙여넣으세요.'
+          : '캡처에서 ' + r.kms[0] + 'km 를 인식해 ' + (dir === 'back' && s.trip.roundTrip ? '하행' : dir === 'up' ? '상행' : '거리') + '에 넣었습니다. 화면과 같은지 확인하세요.')
       } else {
-        /* 확대 재확인에 실패한 값은 틀릴 수 있어 자동 입력하지 않는다 */
-        setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: false })
-        toast('거리를 정확히 읽지 못했습니다. 후보 값을 확인해 누르거나 직접 입력하세요.', 'err')
+        /* 총 거리라고 확신할 수 없는 값은 자동 입력하지 않는다 */
+        const why = r.why === 'far' && expected
+          ? '읽은 값이 출발지–목적지 추정 거리(약 ' + Math.round(expected) + 'km)와 크게 달라 자동 입력하지 않았습니다.'
+          : '총 거리인지 확실하지 않아 자동 입력하지 않았습니다.'
+        setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: false, why: why })
+        setDistHelp(true)
+        toast('거리를 확실히 읽지 못했습니다. 후보 값을 확인해 누르거나 직접 입력하세요.', 'err')
       }
     } catch (e) {
       setOcr({ busy: false, name: name, kms: [], error: '자동 인식을 쓸 수 없습니다(인터넷 연결 또는 인식 엔진 로드 실패). 거리를 직접 입력하세요.' })
@@ -1232,14 +1290,14 @@ export default function App() {
         setS((p) => Object.assign({}, p, {
           receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: kind }]),
         }))
-        if (kind === 'distance') runOcr(r.data, label)
-        if (kind === 'fuel') {
-          /* 표의 작은 숫자를 읽어야 하므로 줄이기 전 원본으로 인식한다 (너무 크면 줄인 그림으로) */
+        if (kind === 'distance' || kind === 'fuel') {
+          /* 작은 숫자를 읽어야 하므로 줄이기 전 원본으로 인식한다 (너무 크면 줄인 그림으로) */
           let src = r.data
           if (f.size <= 12 * 1024 * 1024) {
             try { src = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f) }) } catch (e) { src = r.data }
           }
-          runFuelOcr(src, label)
+          if (kind === 'distance') runOcr(src, label)
+          else runFuelOcr(src, label)
         }
         toast(isDoc
           ? (kind === 'toll' ? '통행료' : '승차권') + ' 영수증을 추가했습니다. 문서 끝 증빙자료에 그림으로 들어갑니다.'
@@ -1391,6 +1449,7 @@ export default function App() {
         })
         /* 묶음 파일의 정산데이터에는 서명이 실려 있지 않다 : 지금 서명을 그대로 둔다 */
         if (merged.basic && !merged.basic.sign && s.basic.sign) merged.basic = Object.assign({}, merged.basic, { sign: s.basic.sign })
+        if (merged.allow) merged.allow = Object.assign({}, merged.allow, { lodgeArea: lodgeAreaName(merged.allow.lodgeArea) })
         const lost = (merged.receipts || []).filter((r) => !r || !r.data).length
         merged.receipts = (merged.receipts || []).filter((r) => r && r.data)
         setS(merged)
@@ -1519,7 +1578,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.3</span>
+          <span className="brand__ver">v7.4</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -1781,13 +1840,19 @@ export default function App() {
                     ) : null}
                   </div>
 
-                  <div className="subhead">② 결과 화면을 캡처해 올리기 → 거리 자동 입력</div>
+                  <div className="subhead" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span>② 결과 화면을 캡처해 올리기 → 거리 자동 입력</span>
+                    <button type="button" className="btn btn--sm" aria-expanded={distHelp} onClick={() => setDistHelp((v) => !v)}>
+                      {distHelp ? '캡처 방법 닫기' : '캡처 방법 보기'}
+                    </button>
+                  </div>
+                  {distHelp ? <CaptureHelp /> : null}
                   <div className="drop" data-paste="distance" tabIndex={0}
                     onClick={() => distRef.current && distRef.current.click()}
                     onDragOver={(e) => { e.preventDefault() }}
                     onDrop={(e) => { e.preventDefault(); addCapture('distance', e.dataTransfer.files) }}>
                     <span className="drop__t">거리 캡처 · Ctrl+V 로 붙여넣기 · 끌어다 놓기 · 클릭해 선택</span>
-                    <span className="drop__s">운임비 산출내역의 '거리' 칸에 들어갑니다 · 이미지는 자동으로 줄어듭니다 · 이 단계에서는 화면 어디서든 Ctrl+V 가능</span>
+                    <span className="drop__s">"○시간 ○분 · ○○km" 줄이 보이게 캡처 · 전체 화면도 됩니다 · 산출내역의 '거리' 칸에 첨부 · 이 단계에서는 화면 어디서든 Ctrl+V</span>
                   </div>
                   <input ref={distRef} type="file" multiple accept="image/*" className="sr-only"
                     onChange={(e) => { addCapture('distance', e.target.files); e.target.value = '' }} />
@@ -1797,7 +1862,7 @@ export default function App() {
                         <>캡처에서 거리를 읽는 중… {Math.round((ocr.progress || 0) * 100)}% <span className="help">(처음 한 번은 인식 엔진을 내려받느라 시간이 걸립니다 · 이미지는 외부로 전송되지 않습니다)</span></>
                       ) : ocr.error ? ocr.error : (
                         <>
-                          {ocr.refined ? <><strong>인식된 거리</strong> — 첫 값은 이미 자동 입력되었습니다. 다른 값을 쓰려면 눌러서 넣으세요.</> : <><strong>정확도가 낮은 후보</strong> — 자동 입력하지 않았습니다. 캡처와 비교해 맞는 값만 눌러서 넣거나 직접 입력하세요.</>}
+                          {ocr.refined ? <><strong>인식된 거리</strong> — 첫 값은 이미 자동 입력되었습니다. 다른 값을 쓰려면 눌러서 넣으세요.</> : <><strong>확인이 필요한 후보</strong> — {ocr.why || '자동 입력하지 않았습니다.'} 캡처와 비교해 맞는 값만 눌러서 넣거나 직접 입력하세요.</>}
                           <div className="actions" style={{ marginTop: 6 }}>
                             {ocr.kms.map((k) => (
                               <span key={k} className="inline" style={{ gap: 4 }}>
@@ -2031,7 +2096,7 @@ export default function App() {
                           ) : s.car.fuelType === '수소' ? (
                             <a className="btn" target="_blank" rel="noreferrer" href={H2_PRICE_URL}>수소 충전가격 확인 (하이넷)</a>
                           ) : (
-                            <a className="btn" target="_blank" rel="noreferrer" href={OPINET_URL}>오피넷에서 확인</a>
+                            <a className="btn" target="_blank" rel="noreferrer" href={OPINET_AVG_URL}>오피넷에서 확인</a>
                           )}
                         </div>
                         <div className="field c4">
@@ -2302,6 +2367,10 @@ export default function App() {
                         s.allow.lodgeArea + ' (' + won(rates.lodge[s.allow.lodgeArea]) + '원) 으로 판정했습니다.'
                       : '출장정보 단계에서 출발 일시를 입력하면 일수가 자동 계산됩니다.'}
                     {' '}식사 제공 등으로 빼야 할 날이 있으면 아래에서 일수나 감액 비율을 고치면 됩니다.
+                    <div className="help" style={{ marginTop: 6 }}>
+                      숙박비 상한 : 서울특별시 {won(rates.lodge['서울특별시'])}원 · 광역시 {won(rates.lodge['광역시'])}원 · 그 외 지역 {won(rates.lodge['그 외 지역'])}원.
+                      {' '}<b>광역시는 부산 · 대구 · 인천 · 광주 · 대전 · 울산 여섯 곳</b>만 해당합니다. 세종특별자치시 · 제주 · 수원 · 창원 같은 특례시와 그 밖의 시 · 군은 '그 외 지역'입니다.
+                    </div>
                   </Note>
                 </div>
               </Card>
@@ -2361,7 +2430,7 @@ export default function App() {
 
                   <div className="divider" />
                   <div className="grid">
-                    <Field label="숙박 지역" span={4} hint="목적지로 자동 판정 · 상한액 기준">
+                    <Field label="숙박 지역" span={4} hint="목적지로 자동 판정 · 광역시는 부산 · 대구 · 인천 · 광주 · 대전 · 울산 6곳만">
                       <Select value={s.allow.lodgeArea}
                         onChange={(v) => up('allow', { lodgeArea: v, lodgeRate: rates.lodge[v], autoRate: false })}
                         options={LODGE_AREAS} />
