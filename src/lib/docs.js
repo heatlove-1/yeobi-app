@@ -3,7 +3,7 @@ import { buildHwpx, p, pRuns, tbl, pic, pageBreak, dataUrlToBytes, imageInfo, CH
 import { buildFareForm } from './fareForm.js'
 import { neisReport } from './neis.js'
 import { buildSettleForm } from './settleForm.js'
-import { compute, lodgeNoteOf, won, kDate, fmtDateTime, num, transportMeta, periodKText, ratioLabel, ratioWhy, daysText } from './calc.js'
+import { compute, lodgeNoteOf, won, kDate, fmtDateTime, num, transportMeta, periodKText, ratioLabel, ratioWhy, daysText, dayLabel, planFormula } from './calc.js'
 
 /* column widths in HWPUNIT (A4 text area ~ 42520) */
 const W4 = [6600, 14660, 6600, 14660]
@@ -69,6 +69,23 @@ function whyOf(kind, ratio, note) {
   if (!w) return ''
   return String(note || '').indexOf(String(ratio)) >= 0 ? '' : w
 }
+/* 비고에 적는 감액 줄.
+   - 반복(매일 같음) : '× 1/2 (사유)' 한 줄 (단가 칸에 감액 적용 단가를 적는 설정이면 생략)
+   - 일별로 다름     : '1일차 전액', '2일차 × 1/2 (사유)' 처럼 날짜순으로 */
+function planRemarks(kind, plan, ratio, note, applied) {
+  if (plan && plan.mixed) {
+    return plan.groups.map(function (g) {
+      if (g.ratio === '1/1') return dayLabel(g.days) + ' 전액'
+      const why = whyOf(kind, g.ratio, note)
+      return dayLabel(g.days) + ' × ' + g.ratio + (why ? ' (' + why + ')' : '')
+    })
+  }
+  const rl = ratioLabel(ratio)
+  if (!rl || applied) return []
+  const why = whyOf(kind, ratio, note)
+  return ['× ' + rl + (why ? ' (' + why + ')' : '')]
+}
+
 function kindOf(name) {
   const n = String(name || '')
   return n.indexOf('숙박') >= 0 ? 'lodge' : (n.indexOf('식') >= 0 ? 'meal' : 'daily')
@@ -158,27 +175,23 @@ export function docSettlement(s, prep) {
   const allow = s.allow || {}
   const basic = s.basic || {}
 
-  function remark(note, card, ratio, kind) {
+  function remark(note, card, ratio, kind, plan) {
     const out = []
     if (card) out.push('법인카드 일괄결제')
-    const rl = ratioLabel(ratio)
-    if (rl && !allow.appliedRateCol) {
-      const why = whyOf(kind, ratio, note)
-      out.push('× ' + rl + (why ? ' (' + why + ')' : ''))
-    }
+    planRemarks(kind, plan, ratio, note, allow.appliedRateCol).forEach(function (t) { out.push(t) })
     if (String(note || '').trim()) out.push(String(note).trim())
     return out.length ? out.join('\n') : ''
   }
 
   /* 정액 여비 행 : 구분(3) 지급일수(2) 단가(2) 청구액(2) 비고(3) */
-  function fixedRow(name, days, unit, rate, claim, note, card, ratio) {
+  function fixedRow(name, days, unit, rate, claim, note, card, ratio, plan) {
     const has = num(days) > 0
     return [
       { t: name, head: true, colspan: 3 },
       { t: has ? daysText(days, unit) : '-', colspan: 2 },
       { t: has ? won(rate) + '원' : '-', colspan: 2, align: AL.right },
       { t: has ? won(claim) + '원' : '-', colspan: 2, align: AL.right },
-      { t: remark(note, card, ratio, kindOf(name)), colspan: 3, align: AL.just },
+      { t: remark(note, card, ratio, kindOf(name), plan), colspan: 3, align: AL.just },
     ]
   }
 
@@ -215,8 +228,8 @@ export function docSettlement(s, prep) {
   ])
 
   rows.push(fixedRow('숙박비 ⒜', allow.lodgeNights, '박', c.lodgeShown, c.lodge, lodgeNoteOf(allow, c), allow.lodgeCard, allow.lodgeRatio))
-  rows.push(fixedRow('식 비 ⒝', allow.mealDays, '일', c.mealShown, c.meal, allow.mealNote, allow.mealCard, allow.mealRatio))
-  rows.push(fixedRow('일 비 ⒞', allow.dailyDays, '일', c.dailyShown, c.daily, allow.dailyNote, allow.dailyCard, allow.dailyRatio))
+  rows.push(fixedRow('식 비 ⒝', allow.mealDays, '일', c.mealShown, c.meal, allow.mealNote, allow.mealCard, c.mealPlan.ratio, c.mealPlan))
+  rows.push(fixedRow('일 비 ⒞', allow.dailyDays, '일', c.dailyShown, c.daily, allow.dailyNote, allow.dailyCard, c.dailyPlan.ratio, c.dailyPlan))
 
   /* 4. 운임 ⒟ : 일자 교통편 출발지 도착지 등급 금액 비고 */
   const legs = c.legs || []
@@ -311,13 +324,22 @@ function detailLines(s, c) {
   const allow = s.allow || {}
   const out = []
 
-  function line(name, rate, cnt, unit, ratio, raw, card, note) {
+  function line(name, rate, cnt, unit, ratio, raw, card, note, plan) {
     if (num(cnt) <= 0) return
     const r = String(ratio || '1/1')
-    let t = name + ': ' + won(raw) + '원(' + won(rate) + '원×' + num(cnt) + unit +
-      (r !== '1/1' ? '×' + r : '') + ')'
+    const mixed = !!(plan && plan.mixed)
+    let t = name + ': ' + won(raw) + '원(' + (mixed
+      ? planFormula(rate, cnt, unit, plan, '×')
+      : won(rate) + '원×' + num(cnt) + unit + (r !== '1/1' ? '×' + r : '')) + ')'
     const why = []
-    if (r !== '1/1' && whyOf(kindOf(name), r, note)) why.push(whyOf(kindOf(name), r, note))
+    if (mixed) {
+      /* 날마다 다른 경우 : 감액한 날과 사유를 날짜순으로 */
+      plan.groups.forEach(function (g) {
+        if (g.ratio === '1/1') return
+        const w = whyOf(kindOf(name), g.ratio, note)
+        why.push(dayLabel(g.days) + ' ' + g.ratio + (w ? ' ' + w : ''))
+      })
+    } else if (r !== '1/1' && whyOf(kindOf(name), r, note)) why.push(whyOf(kindOf(name), r, note))
     if (card) why.push('법인카드 일괄결제로 청구액 0원')
     if (String(note || '').trim()) why.push(String(note).trim())
     if (why.length) t += '  \u203b ' + why.join(' / ')
@@ -325,8 +347,8 @@ function detailLines(s, c) {
   }
 
   line('숙박비', c.lodgeUnit, allow.lodgeNights, '박', allow.lodgeRatio, c.lodgeRaw, allow.lodgeCard, lodgeNoteOf(allow, c))
-  line('식비', allow.mealRate, allow.mealDays, '일', allow.mealRatio, c.mealRaw, allow.mealCard, allow.mealNote)
-  line('일비', allow.dailyRate, allow.dailyDays, '일', allow.dailyRatio, c.dailyRaw, allow.dailyCard, allow.dailyNote)
+  line('식비', allow.mealRate, allow.mealDays, '일', c.mealPlan.ratio, c.mealRaw, allow.mealCard, allow.mealNote, c.mealPlan)
+  line('일비', allow.dailyRate, allow.dailyDays, '일', c.dailyPlan.ratio, c.dailyRaw, allow.dailyCard, allow.dailyNote, c.dailyPlan)
 
   if (c.showCar) {
     out.push('운임(차량): ' + won(c.carTotal) + '원 = 연료비 ' + won(c.fuel) + '원 + 통행료 ' +
@@ -352,24 +374,20 @@ export function settleModel(s) {
   const allow = s.allow || {}
   const basic = s.basic || {}
 
-  function remark(note, card, ratio, kind) {
+  function remark(note, card, ratio, kind, plan) {
     const out = []
     if (card) out.push('법인카드 일괄결제')
-    const rl = ratioLabel(ratio)
-    if (rl && !allow.appliedRateCol) {
-      const why = whyOf(kind, ratio, note)
-      out.push('× ' + rl + (why ? ' (' + why + ')' : ''))
-    }
+    planRemarks(kind, plan, ratio, note, allow.appliedRateCol).forEach(function (t) { out.push(t) })
     if (String(note || '').trim()) out.push(String(note).trim())
     return out
   }
-  function fixed(days, unit, rate, claim, note, card, ratio, kind) {
+  function fixed(days, unit, rate, claim, note, card, ratio, kind, plan) {
     const has = num(days) > 0
     return {
       days: has ? daysText(days, unit) : '-',
       unit: has ? won(rate) + '원' : '-',
       claim: has ? won(claim) + '원' : '-',
-      remark: remark(note, card, ratio, kind),
+      remark: remark(note, card, ratio, kind, plan),
     }
   }
   const legs = (c.legs || []).map(function (g) {
@@ -387,8 +405,8 @@ export function settleModel(s) {
     period: periodText(s), dest: s.trip.dest || '', purpose: s.trip.purpose || '',
     fixed: [
       fixed(allow.lodgeNights, '박', c.lodgeShown, c.lodge, lodgeNoteOf(allow, c), allow.lodgeCard, allow.lodgeRatio, 'lodge'),
-      fixed(allow.mealDays, '일', c.mealShown, c.meal, allow.mealNote, allow.mealCard, allow.mealRatio, 'meal'),
-      fixed(allow.dailyDays, '일', c.dailyShown, c.daily, allow.dailyNote, allow.dailyCard, allow.dailyRatio, 'daily'),
+      fixed(allow.mealDays, '일', c.mealShown, c.meal, allow.mealNote, allow.mealCard, c.mealPlan.ratio, 'meal', c.mealPlan),
+      fixed(allow.dailyDays, '일', c.dailyShown, c.daily, allow.dailyNote, allow.dailyCard, c.dailyPlan.ratio, 'daily', c.dailyPlan),
     ],
     legs: legs,
     transport: won(c.transport) + '원',
@@ -765,11 +783,11 @@ export function openPrintView(s) {
     .join('')
 
   const allow = s.allow || {}
-  function fixed(name, days, unit, rate, ratio, claim, card, note) {
+  function fixed(name, days, unit, rate, ratio, claim, card, note, plan) {
     const has = num(days) > 0
     const rk = []
     if (card) rk.push('법인카드 일괄결제')
-    if (String(ratio || '1/1') !== '1/1') { const why = whyOf(kindOf(name), ratio, note); rk.push('× ' + ratio + (why ? ' (' + why + ')' : '')) }
+    planRemarks(kindOf(name), plan, ratio, note, false).forEach(function (t) { rk.push(t) })
     if (String(note || '').trim()) rk.push(String(note).trim())
     return '<tr><th>' + name + '</th><td class="c">' + (has ? num(days) + unit : '-') +
       '</td><td class="n">' + (has ? won(rate) + '원' : '-') +
@@ -779,8 +797,8 @@ export function openPrintView(s) {
   const rows =
     '<tr><th>구 분</th><th>지급일수</th><th>단가</th><th>청구액</th><th>비고</th></tr>' +
     fixed('숙박비 ⒜', allow.lodgeNights, '박', c.lodgeShown, allow.lodgeRatio, c.lodge, allow.lodgeCard, lodgeNoteOf(allow, c)) +
-    fixed('식 비 ⒝', allow.mealDays, '일', c.mealShown, allow.mealRatio, c.meal, allow.mealCard, allow.mealNote) +
-    fixed('일 비 ⒞', allow.dailyDays, '일', c.dailyShown, allow.dailyRatio, c.daily, allow.dailyCard, allow.dailyNote) +
+    fixed('식 비 ⒝', allow.mealDays, '일', c.mealShown, c.mealPlan.ratio, c.meal, allow.mealCard, allow.mealNote, c.mealPlan) +
+    fixed('일 비 ⒞', allow.dailyDays, '일', c.dailyShown, c.dailyPlan.ratio, c.daily, allow.dailyCard, allow.dailyNote, c.dailyPlan) +
     '<tr><th>운 임 ⒟</th><td class="c">-</td><td class="n">-</td><td class="n">' + won(c.transport) +
     '원</td><td>별지 산출내역</td></tr>' +
     (num(c.etc) > 0 ? '<tr><th>기 타</th><td class="c">-</td><td class="n">-</td><td class="n">' +

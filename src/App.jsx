@@ -6,7 +6,7 @@ import {
   isSharedMode, setSharedMode, wipeAllData,
   fetchDistanceKakao, fileSize,
   TRANSPORTS, transportMeta, transportKind,
-  RATIOS, ratioOptions, dateOnly,
+  RATIOS, ratioOptions, dateOnly, planFormula,
 } from './lib/calc.js'
 import { downloadOne, downloadBundle, openPrintView, download, prepareImages } from './lib/docs.js'
 import {
@@ -575,34 +575,69 @@ function Items({ items, onAdd, onSet, onDel, label, ph }) {
 }
 
 
-function AllowRow({ kind, name, unit, days, rate, ratio, claim, card, onDays, onRate, onRatio, onCard }) {
+/* 정액 여비 한 줄.
+   plan(식비 · 일비)이 있으면 2일 이상일 때 감액을 '매일 같게(반복)' 또는 '일별로 다르게' 고를 수 있다. */
+function AllowRow({ kind, name, unit, days, rate, ratio, claim, card, onDays, onRate, onRatio, onCard, plan, dayNames, onByDay, onEach }) {
+  const can = !!(plan && plan.can && onByDay)
+  const byDay = can && plan.byDay
   return (
-    <div className="row allowrow">
-      <span className="allowrow__name">{name}</span>
-      <div className="inputgroup">
-        <input className="input input--num" inputMode="decimal"
-          value={days === undefined || days === null ? '' : days}
-          onChange={(e) => onDays(e.target.value.replace(/[^0-9.]/g, ''))} />
-        <span className="inputgroup__unit">{unit}</span>
+    <>
+      <div className="row allowrow">
+        <span className="allowrow__name">{name}</span>
+        <div className="inputgroup">
+          <input className="input input--num" inputMode="decimal"
+            value={days === undefined || days === null ? '' : days}
+            onChange={(e) => onDays(e.target.value.replace(/[^0-9.]/g, ''))} />
+          <span className="inputgroup__unit">{unit}</span>
+        </div>
+        <div className="inputgroup">
+          <input className="input input--num" inputMode="numeric"
+            value={rate === 0 ? '0' : rate === '' ? '' : Number(rate || 0).toLocaleString('ko-KR')}
+            onChange={(e) => onRate(num(e.target.value))} />
+          <span className="inputgroup__unit">원</span>
+        </div>
+        {byDay ? (
+          <div className="alloweachsum" title="아래에서 날마다 고릅니다">
+            일별 지정 · {plan.groups.map((g) => (g.ratio === '1/1' ? '전액' : g.ratio) + ' ' + g.n + unit).join(' · ')}
+          </div>
+        ) : (
+          <select className="select" value={ratio || '1/1'} onChange={(e) => onRatio(e.target.value)}>
+            {ratioOptions(kind, ratio).map((r) => <option key={r.v} value={r.v}>{r.t}</option>)}
+          </select>
+        )}
+        <div className="inputgroup">
+          <input className="input input--num" readOnly value={won(claim)} />
+          <span className="inputgroup__unit">원</span>
+        </div>
+        <button type="button"
+          className={'chk' + (card ? ' chk--on' : '')}
+          title="법인카드 일괄결제 — 청구액 0원 처리"
+          onClick={() => onCard(!card)}>{card ? '카드' : '개인'}</button>
       </div>
-      <div className="inputgroup">
-        <input className="input input--num" inputMode="numeric"
-          value={rate === 0 ? '0' : rate === '' ? '' : Number(rate || 0).toLocaleString('ko-KR')}
-          onChange={(e) => onRate(num(e.target.value))} />
-        <span className="inputgroup__unit">원</span>
-      </div>
-      <select className="select" value={ratio || '1/1'} onChange={(e) => onRatio(e.target.value)}>
-        {ratioOptions(kind, ratio).map((r) => <option key={r.v} value={r.v}>{r.t}</option>)}
-      </select>
-      <div className="inputgroup">
-        <input className="input input--num" readOnly value={won(claim)} />
-        <span className="inputgroup__unit">원</span>
-      </div>
-      <button type="button"
-        className={'chk' + (card ? ' chk--on' : '')}
-        title="법인카드 일괄결제 — 청구액 0원 처리"
-        onClick={() => onCard(!card)}>{card ? '카드' : '개인'}</button>
-    </div>
+      {can ? (
+        <div className={'alloweach' + (byDay ? ' alloweach--on' : '')}>
+          <div className="alloweach__mode">
+            <span className="alloweach__q">{name.replace(/\s|[⒜⒝⒞]/g, '')} 감액</span>
+            <div className="seg" role="group" aria-label={name + ' 감액 방식'}>
+              <button type="button" className="seg__btn" aria-pressed={!byDay} onClick={() => onByDay(false)}>매일 같게 (반복)</button>
+              <button type="button" className="seg__btn" aria-pressed={byDay} onClick={() => onByDay(true)}>일별로 다르게</button>
+            </div>
+          </div>
+          {byDay ? (
+            <div className="alloweach__days">
+              {plan.each.map((r, i) => (
+                <label className="alloweach__day" key={i}>
+                  <span className="alloweach__n">{(i + 1) + '일차'}{dayNames && dayNames[i] ? <em>{dayNames[i]}</em> : null}</span>
+                  <select className="select" value={r} onChange={(e) => onEach(i, e.target.value)}>
+                    {ratioOptions(kind, r).map((o) => <option key={o.v} value={o.v}>{o.t}</option>)}
+                  </select>
+                </label>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   )
 }
 
@@ -847,6 +882,47 @@ export default function App() {
      둘째 캡처(왕복)는 하행으로, 경유지가 있으면 비어 있는 구간에 넣는다. 아래 버튼으로 옮길 수 있다. */
   const [ocr, setOcr] = useState(null)
   const [distHelp, setDistHelp] = useState(false)
+  /* 식비 · 일비 감액 : 매일 같게(반복) ↔ 일별로 다르게 */
+  function setByDay(kind, on) {
+    setS((prev) => {
+      const al = Object.assign({}, prev.allow)
+      al[kind + 'ByDay'] = !!on
+      if (on) {
+        /* 처음 켤 때는 지금 고른 감액을 모든 날에 채워 두고, 다른 날만 바꾸면 되게 한다 */
+        const days = Math.max(0, Math.floor(num(al[kind + 'Days'])))
+        const old = Array.isArray(al[kind + 'Each']) ? al[kind + 'Each'] : []
+        const base = String(al[kind + 'Ratio'] || '1/1')
+        const next = []
+        for (let i = 0; i < days; i++) next.push(old[i] || base)
+        al[kind + 'Each'] = next
+      }
+      return Object.assign({}, prev, { allow: al })
+    })
+  }
+  function setEach(kind, i, v) {
+    setS((prev) => {
+      const al = Object.assign({}, prev.allow)
+      const days = Math.max(0, Math.floor(num(al[kind + 'Days'])))
+      const old = Array.isArray(al[kind + 'Each']) ? al[kind + 'Each'] : []
+      const base = String(al[kind + 'Ratio'] || '1/1')
+      const next = []
+      for (let k = 0; k < Math.max(days, i + 1); k++) next.push(k === i ? v : (old[k] || base))
+      al[kind + 'Each'] = next
+      return Object.assign({}, prev, { allow: al })
+    })
+  }
+  /* 1일차 = 출장 시작일 … 날짜와 요일을 함께 보여 준다 */
+  const dayNames = useMemo(() => {
+    const d0 = dateOnly(s.trip.startAt)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d0)) return []
+    const out = []
+    for (let i = 0; i < 60; i++) {
+      const d = new Date(Number(d0.slice(0, 4)), Number(d0.slice(5, 7)) - 1, Number(d0.slice(8, 10)) + i)
+      out.push((d.getMonth() + 1) + '/' + d.getDate() + '(' + '일월화수목금토'.charAt(d.getDay()) + ')')
+    }
+    return out
+  }, [s.trip.startAt])
+
   /* 기준단가표는 입력 화면에서 빼서 따로 여는 창으로 관리한다 */
   const [ratesOpen, setRatesOpen] = useState(false)
   const closeRates = useCallback(() => setRatesOpen(false), [])
@@ -1015,6 +1091,21 @@ export default function App() {
 
   /* 기준단가표의 참고값(확인한 적 없는 값)이 그대로 들어가 있는지 */
   const refFuel = rates.fuel[s.car.fuelType]
+  /* 접어 둔 기준단가표에 지금 값이 무엇인지 한눈에 보이게 */
+  const ratesSummary = (() => {
+    const out = []
+    const ft = s.car.fuelType
+    if (refFuel && num(refFuel.v) > 0) {
+      out.push(ft + ' ' + price2(refFuel.v) + fuelUnits(ft).price + (refFuel.asOf ? ' · ' + refFuel.asOf.slice(5).replace('-', '/') + ' 값' : ' · 참고값'))
+    }
+    const carRate = rates.car[s.car.carType]
+    if (carRate && num(carRate.eff) > 0) out.push(s.car.carType + ' 연비 ' + carRate.eff + fuelUnits(carRate.fuel).eff)
+    out.push('km당 ' + won(rates.unitRate) + '원')
+    out.push('일비 ' + won(rates.daily) + '원')
+    const n = Object.keys(routes).length
+    if (n) out.push('저장된 경로 ' + n + '건')
+    return out
+  })()
   const refPrice = !(logPrice > 0) && !!refFuel && refFuel.src === 'ref' && num(refFuel.v) > 0 && num(s.car.fuelPrice) === num(refFuel.v)
 
   const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''))
@@ -1724,14 +1815,14 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.5.1</span>
+          <span className="brand__ver">v7.5.2</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
           <span className="dot" />
           로컬 저장 전용
         </span>
-        <button className="btn btn--ghost btn--sm" onClick={() => setRatesOpen(true)}>기준단가표</button>
+        <button className="btn btn--sm" onClick={() => setRatesOpen(true)}>기준단가표</button>
         <button className="btn btn--ghost btn--sm" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           {theme === 'dark' ? '라이트' : '다크'}
         </button>
@@ -2465,10 +2556,20 @@ export default function App() {
               ) : null}
 
               {showCarCards ? (
-                <div className="manage">
-                  <span>유가 · 연비 기본값(참고값)과 저장해 둔 경로 거리는 입력 항목이 아닙니다. 필요할 때만 따로 열어 고치세요.</span>
-                  <button type="button" className="btn btn--sm" onClick={() => setRatesOpen(true)}>기준단가표 열기</button>
-                </div>
+                <section className="card card--folded" role="button" tabIndex={0} aria-label="기준단가표 열기"
+                  onClick={() => setRatesOpen(true)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setRatesOpen(true) } }}>
+                  <header className="card__head">
+                    <span className="folded__mark" aria-hidden="true">▸</span>
+                    <span className="card__title">기준단가표</span>
+                    <span className="badge badge--accent">접어 둠 · 입력 항목 아님</span>
+                    <span className="sep" />
+                    <span className="btn btn--sm btn--primary">열어서 보기 · 고치기</span>
+                  </header>
+                  <div className="folded__sum">
+                    {ratesSummary.map((t, i) => <span className="folded__chip" key={i}>{t}</span>)}
+                  </div>
+                </section>
               ) : null}
             </>
           ) : null}
@@ -2524,6 +2625,8 @@ export default function App() {
                       kind="meal" name="식 비 ⒝" unit="일"
                       days={s.allow.mealDays} rate={s.allow.mealRate}
                       ratio={s.allow.mealRatio} claim={c.meal} card={s.allow.mealCard}
+                      plan={c.mealPlan} dayNames={dayNames}
+                      onByDay={(on) => setByDay('meal', on)} onEach={(i, v) => setEach('meal', i, v)}
                       onDays={(v) => up('allow', { mealDays: v, autoDays: false })}
                       onRate={(v) => up('allow', { mealRate: v, autoRate: false })}
                       onRatio={(v) => up('allow', { mealRatio: v })}
@@ -2533,6 +2636,8 @@ export default function App() {
                       kind="daily" name="일 비 ⒞" unit="일"
                       days={s.allow.dailyDays} rate={s.allow.dailyRate}
                       ratio={s.allow.dailyRatio} claim={c.daily} card={s.allow.dailyCard}
+                      plan={c.dailyPlan} dayNames={dayNames}
+                      onByDay={(on) => setByDay('daily', on)} onEach={(i, v) => setEach('daily', i, v)}
                       onDays={(v) => up('allow', { dailyDays: v, autoDays: false })}
                       onRate={(v) => up('allow', { dailyRate: v, autoRate: false })}
                       onRatio={(v) => up('allow', { dailyRatio: v })}
@@ -2546,11 +2651,9 @@ export default function App() {
                       : won(s.allow.lodgeRate) + '원 × ' + num(s.allow.lodgeNights) + '박') +
                       (s.allow.lodgeRatio !== '1/1' ? ' × ' + s.allow.lodgeRatio : '') + ' = ' + won(c.lodgeRaw) + '원'}
                     <br />
-                    {'식비 ' + won(s.allow.mealRate) + '원 × ' + num(s.allow.mealDays) + '일' +
-                      (s.allow.mealRatio !== '1/1' ? ' × ' + s.allow.mealRatio : '') + ' = ' + won(c.mealRaw) + '원'}
+                    {'식비 ' + planFormula(s.allow.mealRate, s.allow.mealDays, '일', c.mealPlan) + ' = ' + won(c.mealRaw) + '원'}
                     <br />
-                    {'일비 ' + won(s.allow.dailyRate) + '원 × ' + num(s.allow.dailyDays) + '일' +
-                      (s.allow.dailyRatio !== '1/1' ? ' × ' + s.allow.dailyRatio : '') + ' = ' + won(c.dailyRaw) + '원'}
+                    {'일비 ' + planFormula(s.allow.dailyRate, s.allow.dailyDays, '일', c.dailyPlan) + ' = ' + won(c.dailyRaw) + '원'}
                   </div>
 
                   <div className="divider" />

@@ -35,6 +35,8 @@ export const DEFAULTS = {
     lodgeRatio: '1/1', lodgeNote: '', lodgeCard: false, lodgeActual: '',
     mealRate: 25000, mealDays: 1, mealRatio: '1/1', mealNote: '', mealCard: false,
     dailyRate: 25000, dailyDays: 1, dailyRatio: '1/1', dailyNote: '', dailyCard: false,
+    /* 일별 감액 : 날마다 다르면 ByDay = true, Each 에 날짜순으로 감액을 적는다 (2일 이상일 때만) */
+    mealByDay: false, mealEach: [], dailyByDay: false, dailyEach: [],
     etc: 0, etcNote: '',
     cardClaim: 0, deductPrepaid: 0,
   },
@@ -215,6 +217,62 @@ export function ratioWhy(kind, v) {
   return hit ? hit.why : (RATIO_WHY[cur] || '')
 }
 
+/* ---------- 일별 감액 (식비 · 일비) ----------
+   반복 : 감액 하나를 지급일수만큼 되풀이한다 (allow.<kind>Ratio)
+   일별 : 날마다 다르게 고른다 (allow.<kind>ByDay = true, allow.<kind>Each = ['1/1', '1/2', …])
+   지급일수가 2일 이상인 정수일 때만 일별로 나눌 수 있다. */
+export function ratioPlan(allow, kind) {
+  const a = allow || {}
+  const days = num(a[kind + 'Days'])
+  const base = String(a[kind + 'Ratio'] || '1/1')
+  const can = Number.isInteger(days) && days >= 2 && days <= 60
+  const byDay = can && !!a[kind + 'ByDay']
+  const each = []
+  const groups = []
+  if (byDay) {
+    const saved = Array.isArray(a[kind + 'Each']) ? a[kind + 'Each'] : []
+    for (let i = 0; i < days; i++) {
+      const r = String(saved[i] || base)
+      each.push(r)
+      let g = groups.filter(function (x) { return x.ratio === r })[0]
+      if (!g) { g = { ratio: r, days: [], n: 0 }; groups.push(g) }
+      g.days.push(i + 1)
+      g.n += 1
+    }
+  }
+  return {
+    can: can, byDay: byDay, mixed: groups.length > 1, each: each, groups: groups, days: days,
+    /* 일별로 골랐어도 모두 같은 값이면 반복과 같다 */
+    ratio: byDay && groups.length === 1 ? groups[0].ratio : base,
+  }
+}
+
+/* [1] → '1일차', [2,3,4] → '2~4일차', [1,3] → '1 · 3일차' */
+export function dayLabel(days) {
+  const list = (days || []).slice().sort(function (x, y) { return x - y })
+  const parts = []
+  let i = 0
+  while (i < list.length) {
+    let j = i
+    while (j + 1 < list.length && list[j + 1] === list[j] + 1) j += 1
+    parts.push(j > i ? list[i] + '~' + list[j] : String(list[i]))
+    i = j + 1
+  }
+  return parts.join(' · ') + '일차'
+}
+
+/* 계산식 한 줄 : '25,000원 × 1일 + 25,000원 × 1일 × 1/2' */
+export function planFormula(rate, days, unit, plan, sep) {
+  const x = sep === undefined ? ' × ' : sep
+  if (plan && plan.mixed) {
+    return plan.groups.map(function (g) {
+      return won(rate) + '원' + x + g.n + unit + (g.ratio !== '1/1' ? x + g.ratio : '')
+    }).join(' + ')
+  }
+  const r = plan ? plan.ratio : '1/1'
+  return won(rate) + '원' + x + num(days) + unit + (r !== '1/1' ? x + r : '')
+}
+
 export function parseRatio(v) {
   const t = String(v === undefined || v === null ? '1/1' : v).trim()
   const m = t.match(/^(-?\d+(?:\.\d+)?)\s*\/\s*(-?\d+(?:\.\d+)?)$/)
@@ -388,8 +446,15 @@ export function compute(s) {
 
   /* ---------- 정액 여비 (감액 비율 적용) ---------- */
   const lodgeR = parseRatio(allow.lodgeRatio)
-  const mealR = parseRatio(allow.mealRatio)
-  const dailyR = parseRatio(allow.dailyRatio)
+  const mealPlan = ratioPlan(allow, 'meal')
+  const dailyPlan = ratioPlan(allow, 'daily')
+  const mealR = parseRatio(mealPlan.ratio)
+  const dailyR = parseRatio(dailyPlan.ratio)
+  /* 날마다 다르면 같은 감액끼리 묶어 계산해 더한다 (모두 같으면 반복 계산과 같은 금액이 된다) */
+  const planRaw = function (rate, days, plan, r) {
+    if (!plan.mixed) return floor10(num(rate) * num(days) * r)
+    return plan.groups.reduce(function (sum, g) { return sum + floor10(num(rate) * g.n * parseRatio(g.ratio)) }, 0)
+  }
 
   /* 숙박비 : 상한액(단가 × 박수) 안에서 실제 숙박요금(영수증)이 있으면 그 금액, 없으면 상한액 */
   const lodgeCap = floor10(num(allow.lodgeRate) * num(allow.lodgeNights))
@@ -397,8 +462,8 @@ export function compute(s) {
   const lodgeBase = lodgeActual > 0 ? Math.min(floor10(lodgeActual), lodgeCap) : lodgeCap
   const lodgeOver = lodgeActual > 0 && floor10(lodgeActual) > lodgeCap
   const lodgeRaw = floor10(lodgeBase * lodgeR)
-  const mealRaw = floor10(num(allow.mealRate) * num(allow.mealDays) * mealR)
-  const dailyRaw = floor10(num(allow.dailyRate) * num(allow.dailyDays) * dailyR)
+  const mealRaw = planRaw(allow.mealRate, allow.mealDays, mealPlan, mealR)
+  const dailyRaw = planRaw(allow.dailyRate, allow.dailyDays, dailyPlan, dailyR)
 
   const lodge = allow.lodgeCard ? 0 : lodgeRaw
   const meal = allow.mealCard ? 0 : mealRaw
@@ -408,8 +473,9 @@ export function compute(s) {
   const lodgeNights = num(allow.lodgeNights)
   const lodgeUnit = lodgeActual > 0 && lodgeNights > 0 ? floor10(lodgeBase / lodgeNights) : num(allow.lodgeRate)
   const lodgeShown = allow.appliedRateCol ? floor10(lodgeUnit * lodgeR) : lodgeUnit
-  const mealShown = allow.appliedRateCol ? floor10(num(allow.mealRate) * mealR) : num(allow.mealRate)
-  const dailyShown = allow.appliedRateCol ? floor10(num(allow.dailyRate) * dailyR) : num(allow.dailyRate)
+  /* 날마다 감액이 다르면 '감액 적용 단가' 하나로 적을 수 없으므로 원래 단가를 적고 비고에 일별 감액을 적는다 */
+  const mealShown = allow.appliedRateCol && !mealPlan.mixed ? floor10(num(allow.mealRate) * mealR) : num(allow.mealRate)
+  const dailyShown = allow.appliedRateCol && !dailyPlan.mixed ? floor10(num(allow.dailyRate) * dailyR) : num(allow.dailyRate)
 
   const etc = num(allow.etc)
 
@@ -428,7 +494,7 @@ export function compute(s) {
     lodge, meal, daily, etc,
     lodgeRaw, mealRaw, dailyRaw, lodgeCap, lodgeActual, lodgeOver,
     lodgeShown, mealShown, dailyShown, lodgeUnit,
-    lodgeR, mealR, dailyR,
+    lodgeR, mealR, dailyR, mealPlan, dailyPlan,
     gross, cardPaid, cardClaim, prepaid, personal, total,
     deduct: cardClaim + prepaid,
     isCar: showCar, kind, showCar, showFare, fareRows,
