@@ -23,7 +23,16 @@ export function loadFuelLog() {
     const v = raw ? JSON.parse(raw) : {}
     const out = {}
     Object.keys(v || {}).forEach(function (d) {
-      if (isDate(d) && v[d] && v[d].p) out[d] = { p: v[d].p, src: v[d].src || {}, region: v[d].region || '' }
+      if (!isDate(d) || !v[d] || !v[d].p) return
+      /* 예전에 기준단가표의 기본값(2026-03-20)을 한 줄 넣어 두던 것은 뺀다 — 사용자가 넣은 값만 보여 준다 */
+      const p = {}
+      const src = {}
+      Object.keys(v[d].p).forEach(function (t) {
+        if ((v[d].src || {})[t] === 'base') return
+        p[t] = v[d].p[t]
+        if ((v[d].src || {})[t]) src[t] = v[d].src[t]
+      })
+      if (Object.keys(p).length) out[d] = { p: p, src: src, region: v[d].region || '' }
     })
     return out
   } catch (e) { return {} }
@@ -92,20 +101,4 @@ export function fuelRows(log) {
   return Object.keys(log || {}).sort().reverse().map(function (d) {
     return { date: d, p: log[d].p || {}, src: log[d].src || {}, region: log[d].region || '' }
   })
-}
-
-/* 기준단가표에 확인값(검증값 · 직접 저장값)이 있으면 그 기준일의 유가로 한 번 넣어 둔다. 참고값은 넣지 않는다. */
-export function seedFromRates(log, rates) {
-  if (!rates || !rates.fuel) return log
-  let next = log
-  Object.keys(rates.fuel).forEach(function (t) {
-    const f = rates.fuel[t]
-    if (!f || !(Number(f.v) > 0)) return
-    if (f.src !== 'verified' && f.src !== 'user') return
-    /* 유종마다 확인일이 따로 있다 (예전 저장값은 표 전체의 기준일) */
-    const d = isDate(f.asOf) ? f.asOf : rates.baseDate
-    if (!isDate(d) || fuelOn(next, d, t) > 0) return
-    next = putFuel(next, d, t, f.v, 'base')
-  })
-  return next
 }

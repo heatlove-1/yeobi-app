@@ -902,3 +902,15 @@ details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}
 /* 기준단가표 : 유종별 확인일 안내 */
 .ratenote { margin: 4px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--muted, #6b7280); }
 .ratenote b { color: inherit; font-weight: 700; }
+
+/* 따로 여는 관리 창 (기준단가표) */
+.modal { position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-start; justify-content: center; padding: 48px 16px 24px; background: rgba(15, 23, 42, .45); overflow: auto; }
+.modal__panel { width: min(860px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 64px rgba(16, 24, 40, .28); overflow: hidden; }
+.modal__head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 13px 18px; border-bottom: 1px solid var(--line-2); background: var(--surface-2); }
+.modal__head .sep { flex: 1; }
+.modal__body { padding: 18px; }
+.manage { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border: 1px dashed var(--line); border-radius: 12px; font-size: 12.5px; color: var(--muted); }
+.manage span { flex: 1; min-width: 220px; }
+/* 마우스가 올라간 카드의 붙여넣기 칸을 강조 (Ctrl+V 가 이 칸으로 들어간다는 표시) */
+.card[data-paste-area]:hover .drop { border-color: var(--accent); background: var(--accent-soft); }
+@media print { .modal { display: none !important; } }

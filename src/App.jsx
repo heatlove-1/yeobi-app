@@ -12,7 +12,7 @@ import { downloadOne, downloadBundle, openPrintView, download, prepareImages } f
 import {
   PLACE_NAMES, estimateDistance,
   loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, lodgeAreaName, autoDays,
-  fuelAsOf, fuelRateNote, syncRatesFromLog,
+  fuelAsOf, fuelRateNote, syncRatesFromLog, PRICE_REF, RATE_DEFAULTS,
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
   kakaoSearchUrl, naverSearchUrl, OPINET_URL, OPINET_AVG_URL, compressImage,
   fuelUnits, kakaoRouteUrl, EV_PRICE_URL, H2_PRICE_URL, HIPASS_URL, EX_URL,
@@ -21,7 +21,7 @@ import { neisReport } from './lib/neis.js'
 import { checkState, checkSummary } from './lib/check.js'
 import { summarizeForReport, readTextFromFile, SUM_LEVELS, toGaejosik } from './lib/summarize.js'
 import {
-  loadFuelLog, saveFuelLog, putFuel, putFuels, delFuelDate, fuelOn, nearestFuel, fuelRows, seedFromRates, LOG_FUELS,
+  loadFuelLog, saveFuelLog, putFuel, putFuels, delFuelDate, fuelOn, nearestFuel, fuelRows, LOG_FUELS,
 } from './lib/fuelLog.js'
 
 /* ============================================================
@@ -459,9 +459,9 @@ function Switch({ checked, onChange, text }) {
   )
 }
 
-function Card({ title, sub, right, foot, children }) {
+function Card({ title, sub, right, foot, children, area }) {
   return (
-    <section className="card">
+    <section className="card" data-paste-area={area || undefined}>
       {title ? (
         <header className="card__head">
           <span className="card__title">{title}</span>
@@ -502,6 +502,32 @@ function CopyRow({ label, text, onCopy }) {
         {text ? text : <span className="help">(비어 있음)</span>}
       </div>
       <button type="button" className="btn btn--sm" disabled={!text} onClick={() => onCopy(text, label)}>복사</button>
+    </div>
+  )
+}
+
+/* 입력 화면과 따로 여는 관리 창 (기준단가표 등). 바깥을 누르거나 Esc · 닫기로 닫는다. */
+function Modal({ title, sub, right, onClose, children }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
+  }, [onClose])
+  return (
+    <div className="modal" role="dialog" aria-modal="true" aria-label={title}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="modal__panel">
+        <header className="modal__head">
+          <span className="card__title">{title}</span>
+          {sub ? <span className="card__sub">{sub}</span> : null}
+          <span className="sep" />
+          {right}
+          <button type="button" className="btn btn--sm" onClick={onClose}>닫기</button>
+        </header>
+        <div className="modal__body">{children}</div>
+      </div>
     </div>
   )
 }
@@ -635,7 +661,7 @@ function Fares({ items, meta, onAdd, onSet, onDel, onAuto }) {
   )
 }
 
-/* 영수증 첨부 칸 : 클릭 후 Ctrl+V · 끌어다 놓기 · 파일 선택. receipts 중 tag 가 맞는 것만 보여 준다 */
+/* 영수증 첨부 칸 : 마우스를 올리고 Ctrl+V · 끌어다 놓기 · 파일 선택. receipts 중 tag 가 맞는 것만 보여 준다 */
 function CaptureZone({ zone, title, sub, receipts, onFiles, onDel }) {
   const ref = useRef(null)
   return (
@@ -710,10 +736,7 @@ export default function App() {
   const fuelRef2 = useRef(null)
   const jsonRef = useRef(null)
   /* 날짜별 유가 (오피넷 캡처 · 직접 입력값이 날짜별로 쌓인다) */
-  const [fuelLog, setFuelLog] = useState(() => {
-    const saved = loadFuelLog()
-    return Object.keys(saved).length ? saved : seedFromRates(saved, loadRates())
-  })
+  const [fuelLog, setFuelLog] = useState(loadFuelLog)
   const updFuelLog = useCallback((fn) => {
     setFuelLog((pv) => { const next = fn(pv); saveFuelLog(next); return next })
   }, [])
@@ -824,6 +847,9 @@ export default function App() {
      둘째 캡처(왕복)는 하행으로, 경유지가 있으면 비어 있는 구간에 넣는다. 아래 버튼으로 옮길 수 있다. */
   const [ocr, setOcr] = useState(null)
   const [distHelp, setDistHelp] = useState(false)
+  /* 기준단가표는 입력 화면에서 빼서 따로 여는 창으로 관리한다 */
+  const [ratesOpen, setRatesOpen] = useState(false)
+  const closeRates = useCallback(() => setRatesOpen(false), [])
 
   /* 캡처 한 장의 거리를 넣는다. 모든 판단은 "지금" 상태로 한다.
      (여러 장을 연달아 올리면 앞 장의 결과가 반영되기 전의 상태로 판단해 값을 덮어쓰는 일이 없도록)
@@ -891,8 +917,8 @@ export default function App() {
       const hasVia = [s.car.via1, s.car.via2].some((v) => String(v || '').trim())
       const est = hasVia ? null : estimateDistance(s.trip.origin, s.trip.dest)
       const expected = est && est.km > 0 ? est.km : 0
-      const r = await mod.recognizeRoute(dataUrl, (p) => setOcrBusy((b) => (b[name] === undefined ? b : Object.assign({}, b, { [name]: p }))), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng', { expected: expected })
-      if (!r.kms.length && !rerouted && mod.looksLikeFuelText(r.text)) {
+      const r = await mod.recognizeRoute(dataUrl, (p) => setOcrBusy((b) => (b[name] === undefined ? b : Object.assign({}, b, { [name]: p }))), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng', { expected: expected, noFuelCheck: !!rerouted })
+      if (!rerouted && (r.fuelLike || (!r.kms.length && mod.looksLikeFuelText(r.text)))) {
         /* 지도 자리에 오피넷 화면을 붙여넣은 경우 : 유가 캡처로 옮겨 읽는다 */
         retagCapture(name, 'fuel')
         toast('오피넷 유가 화면으로 보여 유가 캡처로 옮겼습니다.')
@@ -990,6 +1016,20 @@ export default function App() {
   /* 기준단가표의 참고값(확인한 적 없는 값)이 그대로 들어가 있는지 */
   const refFuel = rates.fuel[s.car.fuelType]
   const refPrice = !(logPrice > 0) && !!refFuel && refFuel.src === 'ref' && num(refFuel.v) > 0 && num(s.car.fuelPrice) === num(refFuel.v)
+
+  const isDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''))
+  useEffect(() => {
+    if (logPrice > 0 || s.car.mode === 'unit') return
+    const asOf = s.car.priceAsOf
+    /* 예전 저장분 : 기본 유가에 붙어 있던 날짜(2026-03-20)는 확인일이 아니다 → 참고값 표시로 바꾼다 */
+    if ((refPrice && asOf !== PRICE_REF) || (asOf === '2026-03-20' && s.car.baseDate !== '2026-03-20')) { up('car', { priceAsOf: PRICE_REF }); return }
+    /* 유가 칸에 참고 기본값이 그대로 있고, 기준단가표에는 날짜가 확인된 더 나은 값이 생겼으면 그 값으로 바꾼다 */
+    const base = RATE_DEFAULTS.fuel[s.car.fuelType]
+    if (asOf === PRICE_REF && refFuel && isDay(refFuel.asOf) && num(refFuel.v) > 0
+      && (!(num(s.car.fuelPrice) > 0) || (base && num(s.car.fuelPrice) === num(base.v)))) {
+      up('car', { fuelPrice: num(refFuel.v), priceAsOf: refFuel.asOf })
+    }
+  }, [logPrice, refPrice, refFuel, s.car.priceAsOf, s.car.baseDate, s.car.fuelPrice, s.car.fuelType, s.car.mode, up])
 
   const backLogPrice = s.trip.roundTrip && dateOnly(s.trip.endAt) && dateOnly(s.trip.endAt) !== dateOnly(s.trip.startAt)
     ? fuelOn(fuelLog, dateOnly(s.trip.endAt), s.car.fuelType) : 0
@@ -1412,7 +1452,18 @@ export default function App() {
     }
     return false
   }
+  const hoverZone = useRef('')
+  const armedZone = useRef('')
   useEffect(() => {
+    /* 어느 칸에 붙여넣을지 : ① 마우스가 올라가 있는 칸 ② 방금 누른 칸(파일 선택 창을 닫아 초점이 사라져도 기억) ③ 초점이 있는 칸.
+       어느 것도 아니면 단계별 기본 칸으로 가고, 그 뒤에는 내용(지도인지 오피넷인지)을 읽어 알맞은 칸으로 옮긴다. */
+    const zoneOf = (el) => {
+      const z = el && el.closest ? el.closest('[data-paste],[data-paste-area]') : null
+      return z ? (z.getAttribute('data-paste') || z.getAttribute('data-paste-area') || '') : ''
+    }
+    function onOver(e) { hoverZone.current = zoneOf(e.target) }
+    function onDown(e) { armedZone.current = zoneOf(e.target) }
+    function onLeave() { hoverZone.current = '' }
     function onPaste(e) {
       const items = (e.clipboardData && e.clipboardData.items) || []
       const files = []
@@ -1423,12 +1474,19 @@ export default function App() {
         }
       }
       if (!files.length) return
-      const ae = document.activeElement
-      const zoneEl = ae && ae.closest ? ae.closest('[data-paste]') : null
-      if (pasteRef.current && pasteRef.current(files, zoneEl ? zoneEl.getAttribute('data-paste') : '')) e.preventDefault()
+      const zone = hoverZone.current || armedZone.current || zoneOf(document.activeElement)
+      if (pasteRef.current && pasteRef.current(files, zone)) { e.preventDefault(); armedZone.current = '' }
     }
+    document.addEventListener('pointerover', onOver, true)
+    document.addEventListener('pointerdown', onDown, true)
+    document.documentElement.addEventListener('mouseleave', onLeave)
     window.addEventListener('paste', onPaste)
-    return () => window.removeEventListener('paste', onPaste)
+    return () => {
+      document.removeEventListener('pointerover', onOver, true)
+      document.removeEventListener('pointerdown', onDown, true)
+      document.documentElement.removeEventListener('mouseleave', onLeave)
+      window.removeEventListener('paste', onPaste)
+    }
   }, [])
 
   /* ---------- 출장보고서 자동 요약 ----------
@@ -1666,13 +1724,14 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.5</span>
+          <span className="brand__ver">v7.5.1</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
           <span className="dot" />
           로컬 저장 전용
         </span>
+        <button className="btn btn--ghost btn--sm" onClick={() => setRatesOpen(true)}>기준단가표</button>
         <button className="btn btn--ghost btn--sm" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
           {theme === 'dark' ? '라이트' : '다크'}
         </button>
@@ -1945,7 +2004,7 @@ export default function App() {
                     onDragOver={(e) => { e.preventDefault() }}
                     onDrop={(e) => { e.preventDefault(); addCapture('distance', e.dataTransfer.files) }}>
                     <span className="drop__t">거리 캡처 · Ctrl+V 로 붙여넣기 · 끌어다 놓기 · 클릭해 선택</span>
-                    <span className="drop__s">"○시간 ○분 · ○○km" 줄이 보이게 캡처 · 전체 화면도 됩니다 · 산출내역의 '거리' 칸에 첨부 · 이 단계에서는 화면 어디서든 Ctrl+V</span>
+                    <span className="drop__s">"○시간 ○분 · ○○km" 줄이 보이게 캡처 · 전체 화면도 됩니다 · 산출내역의 '거리' 칸에 첨부 · 이 단계에서는 화면 어디서든 Ctrl+V (오피넷 화면이면 알아서 유가로 보냅니다)</span>
                   </div>
                   <input ref={distRef} type="file" multiple accept="image/*" className="sr-only"
                     onChange={(e) => { addCapture('distance', e.target.files); e.target.value = '' }} />
@@ -2172,7 +2231,7 @@ export default function App() {
                         <Field label={fuelUnits(s.car.fuelType).name} span={4}
                           hint={logPrice > 0 ? s.car.baseDate + ' 저장값 자동 입력'
                             : (s.car.fuelType === '전기' || s.car.fuelType === '수소') ? '전기 · 수소는 충전 단가를 직접 입력'
-                            : refPrice ? '확인한 적 없는 참고값 · 기준일 유가를 넣으세요'
+                            : (refPrice || (s.car.priceAsOf && !isDay(s.car.priceAsOf))) ? '확인한 적 없는 참고값 · 기준일 유가를 넣으세요'
                             : (s.car.priceAsOf && s.car.priceAsOf !== s.car.baseDate ? s.car.priceAsOf + ' 확인값 · 기준일 유가 아님' : '기준단가표 · ' + (s.car.fuelType || ''))}>
                           <Price value={num(s.car.fuelPrice)} onChange={setFuelPrice} unit={fuelUnits(s.car.fuelType).price} />
                         </Field>
@@ -2235,7 +2294,7 @@ export default function App() {
                         onClick={() => fuelRef.current && fuelRef.current.click()}
                         onDragOver={(e) => { e.preventDefault() }}
                         onDrop={(e) => { e.preventDefault(); addCapture('fuel', e.dataTransfer.files) }}>
-                        <span className="drop__t">오피넷 캡처 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택</span>
+                        <span className="drop__t">오피넷 캡처 · 마우스를 올리고 Ctrl+V · 끌어다 놓기 · 클릭해 선택</span>
                         <span className="drop__s">날짜 · 유가 자동 입력 + 운임비 산출내역의 '유가' 칸에 첨부</span>
                       </div>
                       <input ref={fuelRef} type="file" multiple accept="image/*" className="sr-only"
@@ -2278,7 +2337,7 @@ export default function App() {
                     <a className="btn btn--sm btn--ghost" target="_blank" rel="noreferrer" href={EX_URL}>고속도로 통행요금 조회 (한국도로공사)</a>
                   </div>
                   <CaptureZone zone="toll" receipts={s.receipts} onFiles={(f) => addCapture('toll', f)} onDel={delReceipt}
-                    title="통행료 · 주차료 영수증 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택"
+                    title="통행료 · 주차료 영수증 · 마우스를 올리고 Ctrl+V · 끌어다 놓기 · 클릭해 선택"
                     sub="이미지(캡처)와 PDF 모두 가능 · 문서 끝 증빙자료에 그림으로 들어갑니다" />
                   <div className="grid">
                     <div className="field c6">
@@ -2372,7 +2431,7 @@ export default function App() {
                       onAuto={fareAuto}
                     />
                     <CaptureZone zone="ticket" receipts={s.receipts} onFiles={(f) => addCapture('ticket', f)} onDel={delReceipt}
-                      title="승차권 · 영수증 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택"
+                      title="승차권 · 영수증 · 마우스를 올리고 Ctrl+V · 끌어다 놓기 · 클릭해 선택"
                       sub="KTX · 버스 · 항공 승차권 캡처 또는 PDF · 이 단계에서 영역 밖에서 Ctrl+V 하면 승차권으로 들어갑니다" />
                     <div className="divider" />
                     <div className="grid">
@@ -2406,54 +2465,10 @@ export default function App() {
               ) : null}
 
               {showCarCards ? (
-              <Card
-                title="기준단가표"
-                sub="자동 입력에 쓰이는 값 · 이 컴퓨터에만 저장"
-                right={<button className="btn btn--sm btn--ghost" onClick={restoreRates}>초기값 복원</button>}
-              >
-                <div className="grid">
-                  <Field label="km당 단가" span={4}>
-                    <Money value={num(rates.unitRate)} onChange={(v) => patchRates({ unitRate: num(v) })} unit="원/km" />
-                  </Field>
-                  <Field label="일비 단가" span={4}>
-                    <Money value={num(rates.daily)} onChange={(v) => patchRates({ daily: num(v) })} />
-                  </Field>
-
-                  <div className="c12">
-                    <div className="subhead">유종별 유가</div>
-                    <p className="ratenote">
-                      확인일은 자동으로 바뀝니다. 값을 고치면 <b>오늘({today()})</b>로, 오른쪽 <b>날짜별 유가</b>에 오피넷 캡처를 넣으면 <b>가장 최근 날짜의 값</b>으로 바뀝니다.
-                    </p>
-                  </div>
-                  {FUEL_TYPES.map((f) => (
-                    <Field key={f} label={f} span={4} hint={fuelRateNote(rates, f)}>
-                      <Price value={num(rates.fuel[f].v)} onChange={(v) => setFuelRate(f, v)} unit={fuelUnits(f).price} />
-                    </Field>
-                  ))}
-
-                  <div className="c12"><div className="subhead">차종별 연비</div></div>
-                  {CAR_TYPES.map((k) => (
-                    <Field key={k} label={k} span={4}
-                      hint={rates.car[k].src === 'verified' ? '첨부 산출내역 값' : rates.car[k].src === 'user' ? '직접 수정' : '참고 기본값'}>
-                      <Price value={num(rates.car[k].eff)} onChange={(v) => setEffRate(k, v)} unit={fuelUnits(rates.car[k].fuel).eff} />
-                    </Field>
-                  ))}
+                <div className="manage">
+                  <span>유가 · 연비 기본값(참고값)과 저장해 둔 경로 거리는 입력 항목이 아닙니다. 필요할 때만 따로 열어 고치세요.</span>
+                  <button type="button" className="btn btn--sm" onClick={() => setRatesOpen(true)}>기준단가표 열기</button>
                 </div>
-              </Card>
-              ) : null}
-
-              {showDistance && Object.keys(routes).length ? (
-                <Card title="저장된 경로 거리" sub={Object.keys(routes).length + '건 · 이 컴퓨터에만 저장'}>
-                  <div className="rows">
-                    {Object.keys(routes).slice(0, 12).map((k) => (
-                      <div className="row" key={k} style={{ gridTemplateColumns: '1fr 90px 32px' }}>
-                        <span style={{ fontSize: 13 }}>{k}</span>
-                        <span className="kv__v" style={{ textAlign: 'right' }}>{routes[k]} km</span>
-                        <button className="row__del" onClick={() => setRoutes(deleteRoute(k))}>×</button>
-                      </div>
-                    ))}
-                  </div>
-                </Card>
               ) : null}
             </>
           ) : null}
@@ -2924,7 +2939,7 @@ export default function App() {
           )}
 
           {showCarCards && s.car.mode !== 'unit' ? (
-            <Card title="날짜별 유가"
+            <Card title="날짜별 유가" area="fuel"
               right={<a className="btn btn--sm" target="_blank" rel="noreferrer" href={OPINET_AVG_URL}>오피넷 열기</a>}>
               <div className="stack" style={{ gap: 8 }}>
                 <div className={'fuelnow' + (logPrice > 0 ? ' fuelnow--ok' : '')}>
@@ -2942,7 +2957,7 @@ export default function App() {
                   onDragOver={(e) => { e.preventDefault() }}
                   onDrop={(e) => { e.preventDefault(); addCapture('fuel', e.dataTransfer.files) }}>
                   <span className="drop__t">오피넷 캡처 붙여넣기</span>
-                  <span className="drop__s">클릭 후 Ctrl+V · 끌어놓기 · 날짜와 유가를 읽어 저장</span>
+                  <span className="drop__s">이 칸에 마우스를 올리고 Ctrl+V · 끌어놓기 · 누르면 파일 선택</span>
                 </div>
                 <input ref={fuelRef2} type="file" multiple accept="image/*" className="sr-only"
                   onChange={(e) => { addCapture('fuel', e.target.files); e.target.value = '' }} />
@@ -3087,6 +3102,56 @@ export default function App() {
           </Card>
         </aside>
       </div>
+      {ratesOpen ? (
+        <Modal title="기준단가표" sub="자동 입력에 쓰이는 기본값 · 이 컴퓨터에만 저장 · 고치면 바로 저장됩니다" onClose={closeRates}
+          right={<button className="btn btn--sm btn--ghost" onClick={restoreRates}>초기값 복원</button>}>
+          <div className="grid">
+            <Field label="km당 단가" span={4}>
+              <Money value={num(rates.unitRate)} onChange={(v) => patchRates({ unitRate: num(v) })} unit="원/km" />
+            </Field>
+            <Field label="일비 단가" span={4}>
+              <Money value={num(rates.daily)} onChange={(v) => patchRates({ daily: num(v) })} />
+            </Field>
+
+            <div className="c12">
+              <div className="subhead">유종별 유가</div>
+              <p className="ratenote">
+                출장마다 쓰는 유가는 <b>날짜별 유가</b>(오피넷 캡처)에서 기준일 값으로 자동 입력됩니다. 여기 값은 그날 값이 없을 때 대신 들어가는 기본값입니다.
+                값을 고치면 확인일이 <b>오늘({today()})</b>이 되고, 날짜별 유가에 더 최근 값이 생기면 그 값으로 자동으로 바뀝니다.
+              </p>
+            </div>
+            {FUEL_TYPES.map((f) => (
+              <Field key={f} label={f} span={4} hint={fuelRateNote(rates, f)}>
+                <Price value={num(rates.fuel[f].v)} onChange={(v) => setFuelRate(f, v)} unit={fuelUnits(f).price} />
+              </Field>
+            ))}
+
+            <div className="c12"><div className="subhead">차종별 연비</div></div>
+            {CAR_TYPES.map((k) => (
+              <Field key={k} label={k} span={4}
+                hint={rates.car[k].src === 'user' ? '직접 수정' : '참고 기본값'}>
+                <Price value={num(rates.car[k].eff)} onChange={(v) => setEffRate(k, v)} unit={fuelUnits(rates.car[k].fuel).eff} />
+              </Field>
+            ))}
+
+            {Object.keys(routes).length ? (
+              <div className="c12">
+                <div className="subhead">저장된 경로 거리 · {Object.keys(routes).length}건</div>
+                <div className="rows">
+                  {Object.keys(routes).map((k) => (
+                    <div className="row" key={k} style={{ gridTemplateColumns: '1fr 90px 32px' }}>
+                      <span style={{ fontSize: 13 }}>{k}</span>
+                      <span className="kv__v" style={{ textAlign: 'right' }}>{routes[k]} km</span>
+                      <button className="row__del" title="이 경로 삭제" onClick={() => setRoutes(deleteRoute(k))}>×</button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </Modal>
+      ) : null}
+
 
       <div className="toasts">
         {toasts.map((t) => (

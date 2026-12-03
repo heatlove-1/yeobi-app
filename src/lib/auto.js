@@ -176,9 +176,10 @@ export function estimateDistance(origin, dest) {
 /* ---------- 기준단가표 ---------- */
 
 export const RATE_DEFAULTS = {
-  baseDate: '2026-03-20',
+  /* 기본 유가는 모두 참고값이다 (날짜가 붙은 확인값이 아니다). 확인일은 유종마다 fuel[..].asOf 에 자동으로 적힌다. */
+  baseDate: '',
   fuel: {
-    '경유': { v: 1817.68, src: 'verified', asOf: '2026-03-20' },
+    '경유': { v: 1817.68, src: 'ref' },
     '휘발유': { v: 1650, src: 'ref' },
     'LPG': { v: 1050, src: 'ref' },
     /* 전기·수소는 충전 단가를 직접 입력 (전기 원/kWh · 수소 원/kg) */
@@ -221,17 +222,16 @@ export function loadRates() {
   const saved = readRates()
   const base = JSON.parse(JSON.stringify(RATE_DEFAULTS))
   if (!saved) return base
-  if (saved.baseDate) base.baseDate = saved.baseDate
   if (saved.fuel) {
     Object.keys(base.fuel).forEach(function (k) {
       const f = saved.fuel[k]
       if (!f || f.v === undefined) return
       const next = Object.assign({}, f)
-      /* v7.4 까지는 확인일이 표 전체에 하나였다 → 확인된 값(첨부 산출내역 · 직접 수정)에만 그 날짜를 물려준다 */
-      if (!isDay(next.asOf)) {
-        if (next.src === 'verified' || next.src === 'user') next.asOf = isDay(saved.baseDate) ? saved.baseDate : RATE_DEFAULTS.baseDate
-        else delete next.asOf
-      }
+      /* 예전 기본값(2026-03-20 산출내역 예시)은 확인값이 아니라 참고값으로 본다 → 화면에 3월 20일이 남지 않는다 */
+      if (next.src === 'verified') { next.src = 'ref'; delete next.asOf }
+      /* v7.4 까지는 확인일이 표 전체에 하나였다 → 직접 고친 값에만, 그 날짜를 따로 적어 둔 경우에 물려준다 */
+      else if (next.src === 'user' && !isDay(next.asOf) && isDay(saved.baseDate) && saved.baseDate !== OLD_BASE_DATE) next.asOf = saved.baseDate
+      if (next.asOf === OLD_BASE_DATE || !isDay(next.asOf)) delete next.asOf
       base.fuel[k] = next
     })
   }
@@ -281,12 +281,15 @@ export function carPreset(rates, carType) {
    - 날짜별 유가(오피넷 캡처 · 직접 입력)에 더 최근 값이 생기면 그 날짜와 값
    - 한 번도 확인하지 않은 참고값은 확인일이 없다 */
 function isDay(d) { return /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) }
+/* v7.4 까지 기본 유가에 붙어 있던 날짜 */
+const OLD_BASE_DATE = '2026-03-20'
+/* 확인한 날짜가 없는 값(참고값)이라는 표시 — 유가 칸의 priceAsOf 에 날짜 대신 들어간다 */
+export const PRICE_REF = 'ref'
 
-/* 유가 칸에 '이 값은 언제 값인지' 적어 둘 날짜. 참고값은 확인일이 없으므로 표의 예전 기준일을 쓴다(기준일과 달라 경고가 뜬다). */
+/* 유가 칸에 '이 값은 언제 값인지' 적어 둘 것 : 확인일(날짜) 또는 참고값 표시 */
 export function fuelAsOf(rates, type) {
   const f = rates && rates.fuel ? rates.fuel[type] : null
-  if (f && isDay(f.asOf)) return f.asOf
-  return (rates && isDay(rates.baseDate)) ? rates.baseDate : RATE_DEFAULTS.baseDate
+  return f && isDay(f.asOf) ? f.asOf : PRICE_REF
 }
 
 /* 화면에 보여 줄 한 줄 : '2026-12-03 직접 수정' */

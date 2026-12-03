@@ -477,7 +477,19 @@ export async function recognizeRoute(dataUrl, onProgress, langs, opts) {
       const c1 = canvasOf('mild')
       const p1 = await readPage(eng, c1, 11)
       textEng += (textEng ? '\n' : '') + p1.text
-      await take(wordsOf(p1, rg.sc, rg.x0, rg.y0))
+      const ws1 = wordsOf(p1, rg.sc, rg.x0, rg.y0)
+      if (ri === 0 && !(opts && opts.noFuelCheck)) {
+        /* 오피넷 유가 화면을 붙여넣은 경우 : 숫자가 가득한 표를 거리로 읽느라 시간을 쓰지 않고 바로 알린다 */
+        let fuelText = looksLikeFuelText(p1.text) ? p1.text : ''
+        if (!fuelText && wide && !candidatesOf(ws1).some(function (c) { return c.kind === 'km' })) {
+          /* 전체 화면 캡처인데 왼쪽에 "○○km" 가 없다 → 화면 전체를 한 번 훑어 유가 표가 있는지 본다 */
+          const qs = clamp(Math.sqrt(3.2e6 / (W * H)), 1, 2)
+          const pq = await readPage(eng, zoomCanvas(img, 0, 0, W, H, qs, 0, 'mild'), 11)
+          if (looksLikeFuelText(pq.text)) fuelText = pq.text
+        }
+        if (fuelText) return { kms: [], refined: false, why: 'fuel', fuelLike: true, tolls: [], text: fuelText, langs: kor ? langs : 'eng' }
+      }
+      await take(ws1)
       /* ② 한글 엔진 : 지명 · "이동" 구간 · 통행료를 읽고, 영문 엔진이 놓친 자리를 보탠다 */
       if (kor && !rg.light) {
         const pk = await readPage(kor, c1, 11)
@@ -498,6 +510,9 @@ export async function recognizeRoute(dataUrl, onProgress, langs, opts) {
     if (!text) text = textEng
     const parsed = parseRouteText(text)
     const usedLangs = kor ? langs : 'eng'
+    if (!ok && !(opts && opts.noFuelCheck) && looksLikeFuelText(text + '\n' + textEng)) {
+      return { kms: [], refined: false, why: 'fuel', fuelLike: true, tolls: [], text: text + '\n' + textEng, langs: usedLangs }
+    }
     const clean = found.filter(function (f) { return !f.moving })
     const values = []
     clean.forEach(function (f) { if (values.indexOf(f.v) < 0) values.push(f.v) })
@@ -852,6 +867,20 @@ export async function recognizeFuel(dataUrl, onProgress, langs) {
 /* 지도 캡처 자리에 유가 화면이 올라왔는지 (글만 보고 가볍게 판단) */
 export function looksLikeFuelText(text) {
   const t = String(text || '')
-  const n = (t.match(/(?:^|[^\d.])\d{1,2},?\d{3}\.\d{2}(?!\d)/g) || []).length
-  return /휘발유|경유|등유|오피넷|원\/리터/.test(t) ? n >= 1 : n >= 3
+  const n = fuelPriceCount(t)
+  return /휘발유|경유|등유|오피넷|원\/리터|평균판매/.test(t) ? n >= 1 : n >= 3
+}
+
+/* 유가처럼 생긴 수(900.00 ~ 2999.99, 소수 둘째 자리)가 몇 개 있는지.
+   "1,858.80" 의 쉼표 · 마침표를 서로 바꿔 읽은 것("1.858,80")도 센다. 날짜(2026.12.04)는 세지 않는다. */
+export function fuelPriceCount(text) {
+  const re = /(^|[^\d.,])(\d)[.,]?(\d{3})[.,](\d{2})(?!\d)(?![.,]\d)/g
+  const t = String(text || '')
+  let n = 0
+  let m
+  while ((m = re.exec(t))) {
+    const v = Number(m[2] + m[3] + '.' + m[4])
+    if (v >= 900 && v <= 2999.99) n += 1
+  }
+  return n
 }
