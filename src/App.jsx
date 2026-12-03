@@ -154,6 +154,203 @@ function Seg({ value, onChange, options }) {
   )
 }
 
+/* ============================================================
+   서명 입력 : 마우스 · 손가락 · 펜으로 바로 서명하거나, 서명 · 도장 그림을 불러온다.
+   결과는 바탕이 투명한 PNG(잉크가 있는 부분만 잘라 냄)로 넘긴다.
+   ============================================================ */
+function inkToPng(src, sw, sh, box, scale) {
+  const pad = 6
+  const x0 = Math.max(0, Math.floor(box.x0 - pad))
+  const y0 = Math.max(0, Math.floor(box.y0 - pad))
+  const x1 = Math.min(sw, Math.ceil(box.x1 + pad))
+  const y1 = Math.min(sh, Math.ceil(box.y1 + pad))
+  const w = Math.max(4, x1 - x0)
+  const h = Math.max(4, y1 - y0)
+  const out = document.createElement('canvas')
+  out.width = Math.round(w * scale)
+  out.height = Math.round(h * scale)
+  out.getContext('2d').drawImage(src, x0, y0, w, h, 0, 0, out.width, out.height)
+  return out.toDataURL('image/png')
+}
+
+function SignPad({ value, onChange, onError }) {
+  const ref = useRef(null)
+  const fileRef = useRef(null)
+  const strokes = useRef([])
+  const cur = useRef(null)
+  const [count, setCount] = useState(0)
+  const [editing, setEditing] = useState(!value)
+
+  function ctxOf() {
+    const cv = ref.current
+    if (!cv) return null
+    const dpr = Math.min(3, window.devicePixelRatio || 1)
+    const rect = cv.getBoundingClientRect()
+    if (cv.width !== Math.round(rect.width * dpr) || cv.height !== Math.round(rect.height * dpr)) {
+      cv.width = Math.round(rect.width * dpr)
+      cv.height = Math.round(rect.height * dpr)
+    }
+    const g = cv.getContext('2d')
+    g.setTransform(dpr, 0, 0, dpr, 0, 0)
+    g.lineCap = 'round'
+    g.lineJoin = 'round'
+    g.strokeStyle = '#111111'
+    g.fillStyle = '#111111'
+    g.lineWidth = 2.4
+    return { g: g, rect: rect, dpr: dpr, cv: cv }
+  }
+  function drawStroke(g, pts) {
+    if (!pts.length) return
+    if (pts.length === 1) { g.beginPath(); g.arc(pts[0].x, pts[0].y, 1.3, 0, Math.PI * 2); g.fill(); return }
+    g.beginPath()
+    g.moveTo(pts[0].x, pts[0].y)
+    for (let i = 1; i < pts.length - 1; i++) {
+      g.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) / 2, (pts[i].y + pts[i + 1].y) / 2)
+    }
+    g.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y)
+    g.stroke()
+  }
+  function redraw() {
+    const c = ctxOf()
+    if (!c) return
+    c.g.clearRect(0, 0, c.rect.width, c.rect.height)
+    strokes.current.forEach((st) => drawStroke(c.g, st))
+  }
+  function commit() {
+    const c = ctxOf()
+    if (!c) return
+    if (!strokes.current.length) { onChange(''); return }
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+    strokes.current.forEach((st) => st.forEach((p) => {
+      x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y)
+    }))
+    const d = c.dpr
+    onChange(inkToPng(c.cv, c.cv.width, c.cv.height, { x0: (x0 - 2) * d, y0: (y0 - 2) * d, x1: (x1 + 2) * d, y1: (y1 + 2) * d }, Math.min(1, 720 / Math.max(1, (x1 - x0) * d))))
+  }
+  function pos(e) {
+    const r = ref.current.getBoundingClientRect()
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
+  }
+  function down(e) {
+    e.preventDefault()
+    try { ref.current.setPointerCapture(e.pointerId) } catch (err) { /* ignore */ }
+    cur.current = [pos(e)]
+    const c = ctxOf()
+    if (c) drawStroke(c.g, cur.current)
+  }
+  function move(e) {
+    if (!cur.current) return
+    e.preventDefault()
+    cur.current.push(pos(e))
+    const c = ctxOf()
+    if (!c) return
+    const p = cur.current
+    const n = p.length
+    c.g.beginPath()
+    c.g.moveTo(p[n - 2].x, p[n - 2].y)
+    c.g.lineTo(p[n - 1].x, p[n - 1].y)
+    c.g.stroke()
+  }
+  function up(e) {
+    if (!cur.current) return
+    if (e) e.preventDefault()
+    strokes.current.push(cur.current)
+    cur.current = null
+    redraw()
+    setCount(strokes.current.length)
+    commit()
+  }
+  function clearPad() {
+    strokes.current = []
+    cur.current = null
+    setCount(0)
+    redraw()
+    onChange('')
+  }
+  function undo() {
+    strokes.current.pop()
+    setCount(strokes.current.length)
+    redraw()
+    commit()
+  }
+  /* 서명 · 도장 그림 불러오기 : 흰 바탕을 투명하게 바꾼다 */
+  function loadImage(file) {
+    if (!file) return
+    const fr = new FileReader()
+    fr.onerror = () => onError && onError('그림을 읽지 못했습니다.')
+    fr.onload = () => {
+      const img = new Image()
+      img.onerror = () => onError && onError('그림 파일이 아닙니다. PNG · JPG 로 올려 주세요.')
+      img.onload = () => {
+        const k = Math.min(1, 900 / img.width, 500 / img.height)
+        const cv = document.createElement('canvas')
+        cv.width = Math.max(1, Math.round(img.width * k))
+        cv.height = Math.max(1, Math.round(img.height * k))
+        const g = cv.getContext('2d')
+        g.drawImage(img, 0, 0, cv.width, cv.height)
+        const im = g.getImageData(0, 0, cv.width, cv.height)
+        const a = im.data
+        let x0 = cv.width, y0 = cv.height, x1 = 0, y1 = 0
+        for (let i = 0; i < a.length; i += 4) {
+          const lum = 0.299 * a[i] + 0.587 * a[i + 1] + 0.114 * a[i + 2]
+          const sat = Math.max(a[i], a[i + 1], a[i + 2]) - Math.min(a[i], a[i + 1], a[i + 2])
+          /* 밝고 색이 없는 부분(종이)은 투명하게, 어둡거나 색이 있는 부분(잉크 · 인주)은 남긴다 */
+          let alpha = lum > 215 && sat < 40 ? 0 : (lum < 120 || sat > 70 ? 255 : Math.round((215 - lum) / 95 * 255))
+          alpha = Math.round(alpha * a[i + 3] / 255)
+          a[i + 3] = alpha
+          if (alpha > 40) {
+            const px = (i / 4) % cv.width
+            const py = Math.floor(i / 4 / cv.width)
+            if (px < x0) x0 = px
+            if (px > x1) x1 = px
+            if (py < y0) y0 = py
+            if (py > y1) y1 = py
+          }
+        }
+        if (x1 <= x0 || y1 <= y0) { if (onError) onError('그림에서 서명을 찾지 못했습니다. 흰 종이에 진하게 쓴 서명을 올려 주세요.'); return }
+        g.putImageData(im, 0, 0)
+        strokes.current = []
+        setCount(0)
+        onChange(inkToPng(cv, cv.width, cv.height, { x0: x0, y0: y0, x1: x1, y1: y1 }, Math.min(1, 720 / Math.max(1, x1 - x0))))
+        setEditing(false)
+      }
+      img.src = fr.result
+    }
+    fr.readAsDataURL(file)
+  }
+
+  return (
+    <div className="signpad">
+      {value && !editing ? (
+        <div className="signpad__saved">
+          <img src={value} alt="저장된 서명" />
+          <div className="chips">
+            <button type="button" className="btn btn--sm" onClick={() => { strokes.current = []; setCount(0); setEditing(true); onChange('') }}>다시 서명</button>
+            <button type="button" className="btn btn--sm" onClick={() => fileRef.current && fileRef.current.click()}>그림으로 바꾸기</button>
+            <button type="button" className="btn btn--sm btn--danger" onClick={() => { strokes.current = []; setCount(0); setEditing(true); onChange('') }}>서명 지우기</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <canvas ref={ref} className="signpad__canvas"
+            onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={(e) => { if (cur.current && e.pointerType === 'mouse' && e.buttons === 0) up(e) }} />
+          <div className="signpad__bar">
+            <span className="help">{count ? '서명이 저장되었습니다. 이어서 더 그릴 수 있습니다.' : '위 칸에 마우스 · 손가락 · 펜으로 서명하세요.'}</span>
+            <span className="chips">
+              <button type="button" className="btn btn--sm" disabled={!count} onClick={undo}>한 획 취소</button>
+              <button type="button" className="btn btn--sm" disabled={!count} onClick={clearPad}>모두 지우기</button>
+              <button type="button" className="btn btn--sm" onClick={() => fileRef.current && fileRef.current.click()}>서명 · 도장 그림 불러오기</button>
+              {count ? <button type="button" className="btn btn--sm btn--primary" onClick={() => setEditing(false)}>서명 완료</button> : null}
+            </span>
+          </div>
+        </>
+      )}
+      <input ref={fileRef} type="file" accept="image/*" className="sr-only"
+        onChange={(e) => { loadImage(e.target.files && e.target.files[0]); e.target.value = '' }} />
+    </div>
+  )
+}
+
 function Switch({ checked, onChange, text }) {
   return (
     <label className="switch">
@@ -1097,7 +1294,7 @@ export default function App() {
 
   function runSummary(text, force) {
     const rp = s.report
-    const r = summarizeForReport(text, { level: rp.sumLevel, gaejosik: rp.gaejosik !== false })
+    const r = summarizeForReport(text, { level: rp.sumLevel, gaejosik: rp.gaejosik !== false, mark: rp.sumMark === 'circle' ? 'circle' : 'num' })
     if (!r.main) return null
     setS((pv) => {
       const report = Object.assign({}, pv.report, { refs: text, main: r.main, mainAuto: true })
@@ -1143,13 +1340,13 @@ export default function App() {
     if (!refs.trim()) return
     /* 직접 쓴(또는 고친) 주요 내용은 지키고, 자동으로 넣은 내용일 때만 다시 요약 */
     if (String(rp.main || '').trim() && !rp.mainAuto) return
-    const key = refs + '|' + rp.sumLevel + '|' + (rp.gaejosik !== false)
+    const key = refs + '|' + rp.sumLevel + '|' + (rp.gaejosik !== false) + '|' + (rp.sumMark || 'num')
     if (sumKey.current === key) return
     if (sumKey.current === null && String(rp.main || '').trim()) { sumKey.current = key; return }
     const t = setTimeout(() => { sumKey.current = key; runSummary(refs, false) }, 700)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.report.refs, s.report.autoSum, s.report.sumLevel, s.report.gaejosik, s.report.mainAuto, s.report.main])
+  }, [s.report.refs, s.report.autoSum, s.report.sumLevel, s.report.gaejosik, s.report.sumMark, s.report.mainAuto, s.report.main])
 
   async function doCopy(text, what) {
     const ok = await copyText(text)
@@ -1192,6 +1389,8 @@ export default function App() {
         ;['basic', 'trip', 'car', 'fare', 'allow', 'report', 'opt'].forEach((k) => {
           if (st[k] && typeof st[k] === 'object') merged[k] = Object.assign({}, JSON.parse(JSON.stringify(DEFAULTS))[k], st[k])
         })
+        /* 묶음 파일의 정산데이터에는 서명이 실려 있지 않다 : 지금 서명을 그대로 둔다 */
+        if (merged.basic && !merged.basic.sign && s.basic.sign) merged.basic = Object.assign({}, merged.basic, { sign: s.basic.sign })
         const lost = (merged.receipts || []).filter((r) => !r || !r.data).length
         merged.receipts = (merged.receipts || []).filter((r) => r && r.data)
         setS(merged)
@@ -1246,7 +1445,7 @@ export default function App() {
     ;['useApi', 'apiProvider', 'apiKey', 'carType', 'fuelType', 'fuelPrice', 'efficiency', 'priceAsOf', 'mode', 'unitRate', 'driver']
       .forEach((k) => { fresh.car[k] = s.car[k] })
     fresh.opt = Object.assign({}, s.opt)
-    ;['autoSum', 'sumLevel', 'gaejosik'].forEach((k) => { fresh.report[k] = s.report[k] })
+    ;['autoSum', 'sumLevel', 'gaejosik', 'sumMark'].forEach((k) => { if (s.report[k] !== undefined) fresh.report[k] = s.report[k] })
     lastPair.current = ''
     setS(fresh)
     setStep(1)
@@ -1285,7 +1484,7 @@ export default function App() {
         openPrintView(s)
       } else {
         const r = await downloadOne(kind, s)
-        toast(r.filename + ' 저장 완료' + (r.imageCount ? ' · 이미지 ' + r.imageCount + '장 삽입' : ''))
+        toast(r.filename + ' 저장 완료' + (r.imageCount ? ' · 이미지 ' + r.imageCount + '장 삽입' : '') + (r.signed ? ' · 서명 포함' : ''))
       }
     } catch (e) {
       toast('생성 실패: ' + e.message, 'err')
@@ -1320,7 +1519,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.2.1</span>
+          <span className="brand__ver">v7.3</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -2318,7 +2517,7 @@ export default function App() {
                 <div className="stack">
                   <Note kind="accent">
                     출장과 관련된 <strong>공문 · 안내문 · 회의자료의 내용</strong>을 아래에 붙여넣으면, 핵심만 골라
-                    <strong> 개조식(○ / -)</strong>으로 정리해 위 <strong>주요 내용</strong>에 넣습니다.
+                    <strong> 개조식(1) 2) 3) 또는 ○)</strong>으로 정리해 위 <strong>주요 내용</strong>에 넣습니다.
                     {' '}목적 · 참석자 · 장소가 적혀 있으면 비어 있는 칸에 함께 채웁니다.
                     {' '}내 컴퓨터 안에서만 계산하며 외부로 전송하지 않습니다.
                   </Note>
@@ -2334,6 +2533,11 @@ export default function App() {
                       value={s.report.sumLevel || 'normal'}
                       onChange={(v) => up('report', { sumLevel: v })}
                       options={Object.keys(SUM_LEVELS).map((k) => ({ v: k, t: SUM_LEVELS[k].label + ' (' + SUM_LEVELS[k].items + '건)' }))}
+                    />
+                    <Seg
+                      value={s.report.sumMark === 'circle' ? 'circle' : 'num'}
+                      onChange={(v) => up('report', { sumMark: v })}
+                      options={[{ v: 'num', t: '1) 2) 3)' }, { v: 'circle', t: '○' }]}
                     />
                     <Switch checked={s.report.gaejosik !== false} onChange={(v) => up('report', { gaejosik: v })}
                       text="~함 · ~임 체로 다듬기" />
@@ -2386,7 +2590,7 @@ export default function App() {
                       <Field label="다. 참석자" span={12} hint="예) 각 시도 이스쿨 사업 담당자">
                         <Text value={s.report.attendees} onChange={set('report', 'attendees')} placeholder="참석자 또는 협의 대상" />
                       </Field>
-                      <Field label="라. 주요 내용" span={12} required hint="여러 줄 입력 가능 · 줄바꿈은 그대로 복사됩니다">
+                      <Field label="라. 주요 내용" span={12} required hint="여러 줄이나 '1)' · '-' 로 시작하는 내용은 '라. 주요 내용' 아래 줄부터 한 칸 들여 줄을 맞춰 들어갑니다">
                         <Area value={s.report.main} onChange={(v) => up('report', { main: v, mainAuto: false })} rows={7}
                           placeholder="예) 2027년 이스쿨 사업 운영 협의(운영 계획, 변경 사항 등) — 아래 '관련 내용'을 붙여넣으면 자동으로 채워집니다." />
                       </Field>
@@ -2405,8 +2609,8 @@ export default function App() {
                     ))}
                     <div className="divider" />
                     <div className="help">
-                      보고일 {n.reportDate || '-'} · 출장자 직 {n.rank || '-'} 성명 {n.name || '-'}
-                      (나이스 출력 시 자동 표시 · 보고일은 기본 정보의 작성일)
+                      보고일 {n.reportDate || '-'} · 출장자 {n.travelers.map((x) => '직 ' + (x.rank || '-') + ' 성명 ' + (x.name || '-')).join(' / ')}
+                      (나이스 출력 시 자동 표시 · 보고일은 기본 정보의 작성일 · 동행자는 기본정보에서 추가)
                     </div>
                   </Card>
                 )
@@ -2430,6 +2634,14 @@ export default function App() {
           {step === 6 ? (
             <>
               <CheckCard checks={checks} chk={chk} onGo={setStep} />
+              <Card title="서명" sub="신청서의 신청인 (인) 자리에 들어갑니다"
+                right={s.basic.sign ? <span className="badge badge--ok">서명 있음</span> : <span className="badge">서명 없음</span>}>
+                <SignPad value={s.basic.sign || ''} onChange={(v) => up('basic', { sign: v })} onError={(m) => toast(m, 'err')} />
+                <div className="help" style={{ marginTop: 8 }}>
+                  한 번 서명하면 이 컴퓨터에 저장되어 다음 출장에도 그대로 들어갑니다(새 출장 시작 시 유지).
+                  한글에서 서명 그림을 끌어 위치를 고칠 수 있습니다. 여럿이 쓰는 PC라면 끝난 뒤 <b>서명 지우기</b>를 누르세요.
+                </div>
+              </Card>
               <Card title="문서 생성" sub="HWPX · 한글 2014 이상">
                 <div className="docs">
                   <div className="doc">

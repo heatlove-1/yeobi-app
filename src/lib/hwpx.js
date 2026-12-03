@@ -14,8 +14,8 @@ export function esc(v) {
     .replace(/'/g, '&apos;')
 }
 
-export const CH = { body: 0, bold: 1, title: 2, small: 3, h2: 4 }
-export const AL = { just: 0, center: 1, right: 2, titleP: 3, head: 4 }
+export const CH = { body: 0, bold: 1, title: 2, small: 3, h2: 4, rep: 5, repB: 6 }
+export const AL = { just: 0, center: 1, right: 2, titleP: 3, head: 4, left: 5 }
 
 const LSEG = '<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" textheight="1000" baseline="850" spacing="600" horzpos="0" horzsize="42520" flags="393216"/></hp:linesegarray>'
 
@@ -34,11 +34,24 @@ export function p(text, char, para) {
     .join('')
 }
 
-function tc(txt, col, row, w, h, colspan, rowspan, head, align) {
+/* 한 문단에 글자 모양이 다른 조각을 이어 쓴다. runs : [[글, 글자모양], …] */
+export function pRuns(runs, para) {
+  const a = para === undefined ? AL.just : para
+  let inner = ''
+  ;(runs || []).forEach(function (r) {
+    const txt = String(r[0] === null || r[0] === undefined ? '' : r[0])
+    if (txt === '') return
+    inner += '<hp:run charPrIDRef="' + (r[1] === undefined ? CH.body : r[1]) + '"><hp:t>' + esc(txt) + '</hp:t></hp:run>'
+  })
+  if (!inner) inner = '<hp:run charPrIDRef="' + CH.body + '"><hp:t></hp:t></hp:run>'
+  return '<hp:p id="0" paraPrIDRef="' + a + '" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">' + inner + LSEG + '</hp:p>'
+}
+
+function tc(txt, col, row, w, h, colspan, rowspan, head, align, plain, ch) {
   return (
-    '<hp:tc name="" header="' + (head ? 1 : 0) + '" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="' + (head ? 4 : 3) + '">' +
+    '<hp:tc name="" header="' + (head ? 1 : 0) + '" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="' + (plain ? 1 : (head ? 4 : 3)) + '">' +
     '<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">' +
-    p(txt, head ? CH.bold : CH.body, align) +
+    p(txt, ch !== undefined ? ch : (head ? CH.bold : CH.body), align) +
     '</hp:subList>' +
     '<hp:cellAddr colAddr="' + col + '" rowAddr="' + row + '"/>' +
     '<hp:cellSpan colSpan="' + colspan + '" rowSpan="' + rowspan + '"/>' +
@@ -47,8 +60,9 @@ function tc(txt, col, row, w, h, colspan, rowspan, head, align) {
   )
 }
 
-/* rows: [[{t, colspan, rowspan, head, align}]], widths: number[] (HWPUNIT) */
-export function tbl(rows, widths, id) {
+/* rows: [[{t, colspan, rowspan, head, align, ch}]], widths: number[] (HWPUNIT). opt.plain : 테두리 없는 표(줄 맞춤용) */
+export function tbl(rows, widths, id, opt) {
+  const plain = !!(opt && opt.plain)
   const tid = id === undefined ? 1 : id
   const rowCnt = rows.length
   const colCnt = widths.length
@@ -57,7 +71,7 @@ export function tbl(rows, widths, id) {
   const rowH = 1200
   let out = ''
   out += '<hp:p id="0" paraPrIDRef="' + AL.center + '" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">'
-  out += '<hp:tbl id="' + tid + '" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="' + rowCnt + '" colCnt="' + colCnt + '" cellSpacing="0" borderFillIDRef="2" noAdjust="0">'
+  out += '<hp:tbl id="' + tid + '" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="' + rowCnt + '" colCnt="' + colCnt + '" cellSpacing="0" borderFillIDRef="' + (plain ? 1 : 2) + '" noAdjust="0">'
   out += '<hp:sz width="' + total + '" height="' + rowH * rowCnt + '" widthRelTo="ABSOLUTE" heightRelTo="ABSOLUTE" protect="0"/>'
   out += '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>'
   out += '<hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:inMargin left="283" right="283" top="141" bottom="141"/>'
@@ -82,7 +96,7 @@ export function tbl(rows, widths, id) {
       for (let rr = r; rr < r + rspan && rr < rowCnt; rr++) {
         for (let cc = c; cc < c + span && cc < colCnt; cc++) taken[rr][cc] = true
       }
-      out += tc(it.t, c, r, w, rowH * rspan, span, rspan, !!it.head, it.align === undefined ? AL.center : it.align)
+      out += tc(it.t, c, r, w, rowH * rspan, span, rspan, !!it.head, it.align === undefined ? AL.center : it.align, plain, it.ch)
       c += span
     }
     out += '</hp:tr>'
@@ -320,12 +334,13 @@ function header(bins) {
   '<hh:refList>' +
   fontfaces() +
   '<hh:borderFills itemCnt="4">' + borderFill(1, false) + borderFill(2, true) + borderFill(3, true) + borderFill(4, true, '#EFEFEF') + '</hh:borderFills>' +
-  '<hh:charProperties itemCnt="5">' +
+  '<hh:charProperties itemCnt="7">' +
   charPr(0, 1000, false) + charPr(1, 1000, true) + charPr(2, 1700, true, 1) + charPr(3, 900, false) + charPr(4, 1200, true, 1) +
+  charPr(5, 1200, false) + charPr(6, 1200, true) +
   '</hh:charProperties>' +
   '<hh:tabProperties itemCnt="1"><hh:tabPr id="0" autoTabLeft="0" autoTabRight="0"/></hh:tabProperties>' +
-  '<hh:paraProperties itemCnt="5">' +
-  paraPr(0, 'JUSTIFY') + paraPr(1, 'CENTER') + paraPr(2, 'RIGHT') + paraPr(3, 'CENTER', 600) + paraPr(4, 'LEFT', 500) +
+  '<hh:paraProperties itemCnt="6">' +
+  paraPr(0, 'JUSTIFY') + paraPr(1, 'CENTER') + paraPr(2, 'RIGHT') + paraPr(3, 'CENTER', 600) + paraPr(4, 'LEFT', 500) + paraPr(5, 'LEFT') +
   '</hh:paraProperties>' +
   '<hh:styles itemCnt="1"><hh:style id="0" type="PARA" name="바탕글" engName="Normal" paraPrIDRef="0" charPrIDRef="0" nextStyleIDRef="0" langID="1042" lockForm="0"/></hh:styles>' +
   binDataList(bins) +

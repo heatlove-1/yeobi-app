@@ -857,3 +857,9 @@ details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}
 .linkbtn { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .linkbtn--x { text-decoration: none; color: var(--muted); padding: 0 2px; }
 .linkbtn--x:hover { color: var(--err, #c0392b); }
+
+/* ---------- 서명 ---------- */
+.signpad__canvas { display: block; width: 100%; max-width: 560px; height: 170px; border: 1.5px dashed var(--line); border-radius: 10px; background: #fff; touch-action: none; cursor: crosshair; }
+.signpad__bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; max-width: 560px; margin-top: 8px; }
+.signpad__saved { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.signpad__saved img { height: 72px; max-width: 280px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }

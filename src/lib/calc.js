@@ -8,7 +8,8 @@ const KEY_PEOPLE = 'yeobi.v3.people'
 const KEY_PREFS = 'yeobi.v3.prefs'
 
 export const DEFAULTS = {
-  basic: { org: '', dept: '', rank: '', name: '', grade: '제2호', applyDate: today() },
+  /* sign = 서명 그림(PNG data URL). 신청서의 (인) 자리에 들어간다. */
+  basic: { org: '', dept: '', rank: '', name: '', grade: '제2호', applyDate: today(), sign: '' },
   /* dept = 팀명 (별지 제3호서식의 '팀 명' 칸) */
   trip: {
     title: '', startAt: '', endAt: '', origin: '', dest: '',
@@ -41,7 +42,7 @@ export const DEFAULTS = {
   report: {
     refs: '', main: '', result: '', followup: '', attachNote: '', attendees: '',
     /* 자동 요약 : autoSum 이 켜져 있고 mainAuto(주요 내용을 직접 고치지 않음)이면 참고자료가 바뀔 때마다 다시 요약 */
-    autoSum: true, mainAuto: false, sideAuto: false, sumLevel: 'normal', gaejosik: true,
+    autoSum: true, mainAuto: false, sideAuto: false, sumLevel: 'normal', gaejosik: true, sumMark: 'num',
   },
   opt: { embedReceipts: true },
 }

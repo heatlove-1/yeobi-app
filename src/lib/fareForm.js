@@ -153,12 +153,14 @@ export function fit(info, maxW, maxH) {
   return { w: Math.max(w, 1000), h: Math.max(h, 1000) }
 }
 
-export function picXml(binId, w, h) {
+/* float : { x, y } 를 주면 글자처럼 취급하지 않고 글 앞에 띄워 놓는다 (서명 · 도장처럼 글자 위에 겹치는 그림).
+   위치는 그림이 들어간 문단의 위(y) · 칸의 왼쪽(x) 기준, HWPUNIT. */
+export function picXml(binId, w, h, float) {
   const cx = Math.round(w / 2)
   const cy = Math.round(h / 2)
   const a = nid()
   const b = nid()
-  return '<hp:pic id="' + a + '" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="' + b + '" reverse="0">' +
+  return '<hp:pic id="' + a + '" zOrder="' + (float ? 3 : 0) + '" numberingType="PICTURE" textWrap="' + (float ? 'IN_FRONT_OF_TEXT' : 'TOP_AND_BOTTOM') + '" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="' + b + '" reverse="0">' +
     '<hp:offset x="0" y="0"/><hp:orgSz width="' + w + '" height="' + h + '"/><hp:curSz width="' + w + '" height="' + h + '"/>' +
     '<hp:flip horizontal="0" vertical="0"/>' +
     '<hp:rotationInfo angle="0" centerX="' + cx + '" centerY="' + cy + '" rotateimage="1"/>' +
@@ -170,9 +172,11 @@ export function picXml(binId, w, h) {
     '<hc:img binaryItemIDRef="' + esc(binId) + '" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/>' +
     '<hp:effects/>' +
     '<hp:sz width="' + w + '" widthRelTo="ABSOLUTE" height="' + h + '" heightRelTo="ABSOLUTE" protect="0"/>' +
-    '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>' +
+    (float
+      ? '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="' + Math.max(0, Math.round(float.y)) + '" horzOffset="' + Math.max(0, Math.round(float.x)) + '"/>'
+      : '<hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/>') +
     '<hp:outMargin left="0" right="0" top="0" bottom="0"/>' +
-    '<hp:shapeComment>그림입니다.</hp:shapeComment></hp:pic>'
+    '<hp:shapeComment>' + (float ? '서명입니다.' : '그림입니다.') + '</hp:shapeComment></hp:pic>'
 }
 
 function picPara(bin, maxW, maxH, horz, pp) {

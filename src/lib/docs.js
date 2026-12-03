@@ -1,5 +1,5 @@
 import JSZip from 'jszip'
-import { buildHwpx, p, tbl, pic, pageBreak, dataUrlToBytes, imageInfo, CH, AL } from './hwpx.js'
+import { buildHwpx, p, pRuns, tbl, pic, pageBreak, dataUrlToBytes, imageInfo, CH, AL } from './hwpx.js'
 import { buildFareForm } from './fareForm.js'
 import { neisReport } from './neis.js'
 import { buildSettleForm } from './settleForm.js'
@@ -581,16 +581,38 @@ export function docReport(s, prep) {
     cell(n.periodFrom ? n.periodFrom + '부터 (' + n.days + '일간)' + (n.periodTo && n.days > 1 ? ' ' + n.periodTo + '까지' : '') : ''),
   ]], W4, 1)
   b += p('')
-  b += p('1. 출장목적 : ' + n.purpose, CH.h2, AL.head)
+  b += pRuns([['1. 출장목적 : ', CH.h2], [n.purpose, CH.rep]], AL.head)
   b += p('2. 출장내용', CH.h2, AL.head)
-  for (let i = 0; i < n.lines.length; i++) b += p(n.lines[i].text, CH.body, AL.just)
+  /* 가 ~ 라 : 머리(가. 일 시 :)는 굵게, 내용은 보통. 주요 내용 항목은 한 칸 더 들여 쓴다. */
+  for (let i = 0; i < n.lines.length; i++) {
+    const L = n.lines[i]
+    b += pRuns([[' ' + L.head + (L.value ? ' ' : ''), CH.repB], [L.value, CH.rep]], AL.left)
+    for (let k = 0; k < L.below.length; k++) b += p(L.below[k] ? ' ' + L.below[k] : '', CH.rep, AL.left)
+  }
   b += p('')
   b += p('')
-  b += p('위와 같이 보고합니다.', CH.body, AL.center)
+  b += p('위와 같이 보고합니다.', CH.rep, AL.center)
   b += p('')
-  b += p(n.reportDate, CH.body, AL.center)
+  b += p(n.reportDate, CH.rep, AL.center)
   b += p('')
-  b += p('출장자 직 ' + n.rank + '    성명 ' + n.name, CH.body, AL.center)
+  /* 출장자 : 같이 간 사람은 아래 줄에 이어서 (직 · 성명 줄 맞춤) */
+  const tv = n.travelers && n.travelers.length ? n.travelers : [{ rank: n.rank, name: n.name }]
+  if (tv.length === 1) {
+    b += p('출장자 직 ' + tv[0].rank + '    성명 ' + tv[0].name, CH.rep, AL.center)
+  } else {
+    const len = function (k) { return Math.max.apply(null, tv.map(function (x) { return String(x[k] || '').length })) }
+    const wRank = Math.max(3600, len('rank') * 1250 + 900)
+    const wName = Math.max(3600, len('name') * 1250 + 900)
+    b += tbl(tv.map(function (x, i) {
+      return [
+        { t: i === 0 ? '출장자' : '', ch: CH.rep, align: AL.right },
+        { t: '직', ch: CH.rep, align: AL.center },
+        { t: x.rank, ch: CH.rep, align: AL.left },
+        { t: '성명', ch: CH.rep, align: AL.center },
+        { t: x.name, ch: CH.rep, align: AL.left },
+      ]
+    }), [4200, 1700, wRank, 2900, wName], 2, { plain: true })
+  }
   return { title: '출장보고서', body: b, bins: [] }
 }
 
@@ -703,6 +725,7 @@ export async function downloadBundle(s, opts) {
     copy.receipts = (copy.receipts || []).map(function (r) {
       return { name: r.name, size: r.size, type: r.type }
     })
+    if (copy.basic) copy.basic.sign = ''          /* 서명 그림은 묶음 파일의 데이터에 싣지 않는다 */
     zip.file('정산데이터.json', JSON.stringify(copy, null, 2))
   }
 
@@ -832,7 +855,10 @@ export function openPrintView(s) {
       : '') +
     '<div style="margin-top:14px;font-size:10.5pt">「공무원여비규정」제16조 제1항 및 제2항의 규정에 의하여 관계서류를 첨부하여 위와 같이 여비의 정산을 신청합니다.</div>' +
     '<div style="text-align:center;margin-top:14px">' + esc2(kDateLong(s.basic.applyDate)) + '</div>' +
-    '<div class="sign">신 청 인  직급(직위) ' + esc2(s.basic.rank) + '  성 명 ' + esc2(s.basic.name) + ' (인)</div>' +
+    '<div class="sign">신 청 인  직급(직위) ' + esc2(s.basic.rank) + '  성 명 ' + esc2(s.basic.name) +
+      ' <span style="position:relative;display:inline-block">(인)' +
+      (s.basic.sign ? '<img src="' + s.basic.sign + '" alt="" style="position:absolute;left:50%;top:50%;transform:translate(-45%,-50%);height:11mm;max-width:none">' : '') +
+      '</span></div>' +
     '<div class="page"></div><h1>출장보고서</h1>' +
     '<table><tr><th>출장자</th><td>' + esc2(s.basic.name) + '</td><th>동행자</th><td>' + esc2(companionText(s)) + '</td></tr>' +
     '<tr><th>출장기간</th><td colspan="3">' + esc2(periodText(s)) + '</td></tr>' +

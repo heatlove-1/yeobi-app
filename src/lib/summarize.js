@@ -285,14 +285,18 @@ export function summarizeForReport(text, opts) {
   }
 
   /* 4) 개조식 출력 : 소제목이 있으면 ○ 소제목 아래 - 항목, 없으면 ○ 항목 */
+  /* 머리표 : 'num' 이면 1) 2) 3) … (나이스 출장보고서에 흔히 쓰는 모양), 아니면 ○ */
+  const numbered = o.mark === 'num'
+  let seq = 0
+  const top = function () { seq += 1; return numbered ? seq + ') ' : '○ ' }
   const lines = []
   const seen = {}
   pick.forEach(function (c) {
     if (c.heading) {
-      if (!seen[c.heading]) { seen[c.heading] = 1; lines.push('○ ' + c.heading) }
+      if (!seen[c.heading]) { seen[c.heading] = 1; lines.push(top() + c.heading) }
       lines.push('  - ' + fmt(c.text))
     } else {
-      lines.push('○ ' + fmt(c.text))
+      lines.push(top() + fmt(c.text))
     }
   })
 
