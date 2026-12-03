@@ -66,11 +66,8 @@ export function checkState(s, c0) {
       if (num(car.fuelPrice) <= 0) add('err', STEP.car, (car.fuelType === '전기' || car.fuelType === '수소' ? '충전 단가가 0원입니다. 전기 · 수소는 단가를 직접 입력하세요.' : '유가가 0원입니다.'))
       if (num(car.efficiency) <= 0) add('err', STEP.car, '연비가 0 입니다. 연료비가 0원으로 계산됩니다.')
       if (!car.baseDate) add('warn', STEP.car, '유가 기준일이 비어 있습니다.')
-      else if (d1) {
-        const gap = daysBetween(String(car.baseDate).slice(0, 10), d1)
-        if (gap !== null && Math.abs(gap) > 31) {
-          add('warn', STEP.car, '유가 기준일(' + car.baseDate + ')이 출장일과 ' + Math.abs(gap) + '일 차이 납니다. 출장 시점 유가인지 확인하세요.')
-        }
+      else if (car.priceAsOf && String(car.priceAsOf).slice(0, 10) !== String(car.baseDate).slice(0, 10)) {
+        add('warn', STEP.car, '입력된 유가는 ' + car.priceAsOf + ' 값이고 유가 기준일은 ' + car.baseDate + ' 입니다. 오른쪽 날짜별 유가에 오피넷 캡처를 붙여넣으면 기준일 유가가 자동 입력됩니다.')
       }
       if (!(s.receipts || []).some(function (r) { return r.tag === 'fuel' })) {
         add('info', STEP.car, '유가(오피넷) 캡처가 없습니다. 산출내역 양식의 유가 칸이 비어 있게 됩니다.')

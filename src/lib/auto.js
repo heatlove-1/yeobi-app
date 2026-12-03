@@ -291,6 +291,8 @@ export function autoDays(startAt, endAt) {
    ============================================================ */
 
 export const OPINET_URL = 'https://www.opinet.co.kr/'
+/* 오피넷 > 국내유가 > 주유소 > 평균판매가격 (날짜별 · 제품별 표) */
+export const OPINET_AVG_URL = 'https://www.opinet.co.kr/user/dopospdrg/dopOsPdrgSelect.do'
 export const EV_PRICE_URL = 'https://ev.or.kr/'
 export const H2_PRICE_URL = 'https://www.hynet.co.kr/'
 export const HIPASS_URL = 'https://www.hipass.co.kr/'

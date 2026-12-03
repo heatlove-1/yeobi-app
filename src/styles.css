@@ -830,3 +830,30 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .distresult b{font-size:16px;font-variant-numeric:tabular-nums}
 details.adv{border:1px solid rgba(128,128,128,.28);border-radius:10px;padding:10px 12px}
 details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}
+
+/* ---------- 날짜별 유가 (오른쪽 패널) ---------- */
+.fuelnow { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: 12.5px; }
+.fuelnow--ok { background: var(--ok-soft); color: var(--ok); }
+.fuelnow__k { font-weight: 600; white-space: nowrap; }
+.fuelnow__v { font-family: var(--mono); font-weight: 700; text-align: right; }
+.drop--sm { padding: 10px 10px; }
+.drop--sm .drop__t { font-size: 12.5px; }
+.drop--sm .drop__s { font-size: 11px; }
+.fuelocr { font-size: 12px; line-height: 1.5; padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); display: grid; gap: 6px; }
+.fuelocr--warn { background: var(--warn-soft); color: var(--warn); }
+.fuelcand { display: grid; gap: 4px; padding: 6px 0; border-top: 1px dashed var(--line); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.fueltable { max-height: 176px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.fueltable table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.fueltable th { position: sticky; top: 0; background: var(--bg); font-weight: 600; color: var(--muted); padding: 5px 6px; text-align: right; border-bottom: 1px solid var(--line); }
+.fueltable th:first-child { text-align: left; }
+.fueltable td { padding: 4px 6px; border-bottom: 1px solid var(--line-2); white-space: nowrap; }
+.fueltable td.num { text-align: right; font-family: var(--mono); }
+.fueltable tr:last-child td { border-bottom: 0; }
+.fueltable .is-cur { color: var(--accent-ink); }
+.fueltable th.is-cur { color: var(--accent); }
+.fueltable tr.is-base td { background: var(--ok-soft); font-weight: 700; }
+.fueltable__reg { margin-left: 4px; font-size: 10.5px; color: var(--muted); }
+.linkbtn { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.linkbtn--x { text-decoration: none; color: var(--muted); padding: 0 2px; }
+.linkbtn--x:hover { color: var(--err, #c0392b); }

@@ -13,12 +13,15 @@ import {
   PLACE_NAMES, estimateDistance,
   loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, autoDays,
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
-  kakaoSearchUrl, naverSearchUrl, OPINET_URL, compressImage,
+  kakaoSearchUrl, naverSearchUrl, OPINET_URL, OPINET_AVG_URL, compressImage,
   fuelUnits, kakaoRouteUrl, EV_PRICE_URL, H2_PRICE_URL, HIPASS_URL, EX_URL,
 } from './lib/auto.js'
 import { neisReport } from './lib/neis.js'
 import { checkState, checkSummary } from './lib/check.js'
 import { summarizeForReport, readTextFromFile, SUM_LEVELS, toGaejosik } from './lib/summarize.js'
+import {
+  loadFuelLog, saveFuelLog, putFuel, putFuels, delFuelDate, fuelOn, nearestFuel, fuelRows, seedFromRates, LOG_FUELS,
+} from './lib/fuelLog.js'
 
 /* ============================================================
    small primitives
@@ -60,6 +63,37 @@ function Money({ value, onChange, unit, placeholder }) {
         value={value === 0 ? '0' : value === '' ? '' : Number(value).toLocaleString('ko-KR')}
         placeholder={placeholder || '0'}
         onChange={(e) => onChange(num(e.target.value))}
+      />
+      <span className="inputgroup__unit">{unit || '원'}</span>
+    </div>
+  )
+}
+
+/* 1,843.96 처럼 소수 둘째 자리까지 보여 준다 */
+function price2(v) {
+  const n = Number(v)
+  return isFinite(n) ? n.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : ''
+}
+
+/* 유가처럼 소수점이 있는 단가 입력칸. 입력 중에는 친 글자 그대로, 벗어나면 1,843.96 형태로 보여 준다. */
+function Price({ value, onChange, unit }) {
+  const [txt, setTxt] = useState(null)
+  const n = num(value)
+  const shown = txt !== null ? txt : (n ? n.toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : '')
+  return (
+    <div className="inputgroup">
+      <input
+        className="input input--num"
+        inputMode="decimal"
+        value={shown}
+        placeholder="0"
+        onFocus={() => setTxt(n ? String(n) : '')}
+        onBlur={() => setTxt(null)}
+        onChange={(e) => {
+          const v = e.target.value.replace(/[^0-9.]/g, '').replace(/^(\d*\.\d{0,2}).*$/, '$1')
+          setTxt(v)
+          onChange(num(v))
+        }}
       />
       <span className="inputgroup__unit">{unit || '원'}</span>
     </div>
@@ -378,7 +412,17 @@ export default function App() {
   const fileRef = useRef(null)
   const distRef = useRef(null)
   const fuelRef = useRef(null)
+  const fuelRef2 = useRef(null)
   const jsonRef = useRef(null)
+  /* 날짜별 유가 (오피넷 캡처 · 직접 입력값이 날짜별로 쌓인다) */
+  const [fuelLog, setFuelLog] = useState(() => {
+    const saved = loadFuelLog()
+    return Object.keys(saved).length ? saved : seedFromRates(saved, loadRates())
+  })
+  const updFuelLog = useCallback((fn) => {
+    setFuelLog((pv) => { const next = fn(pv); saveFuelLog(next); return next })
+  }, [])
+  const [fuelOcr, setFuelOcr] = useState(null)
 
   const c = useMemo(() => compute(s), [s])
   const checks = useMemo(() => checkState(s, c), [s, c])
@@ -512,11 +556,26 @@ export default function App() {
     return target
   }
 
-  async function runOcr(dataUrl, name) {
+  /* 캡처의 쓰임(거리 ↔ 유가)을 바꿔 단다 */
+  function retagCapture(name, tag) {
+    setS((p) => Object.assign({}, p, {
+      receipts: (p.receipts || []).map((x) => (x && x.name === name ? Object.assign({}, x, { tag: tag }) : x)),
+    }))
+  }
+
+  async function runOcr(dataUrl, name, rerouted) {
     setOcr({ busy: true, progress: 0, name: name })
     try {
       const mod = await import('./lib/ocr.js')
       const r = await mod.recognizeRoute(dataUrl, (p) => setOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng')
+      if (!r.kms.length && !rerouted && mod.looksLikeFuelText(r.text)) {
+        /* 지도 자리에 오피넷 화면을 붙여넣은 경우 : 유가 캡처로 옮겨 읽는다 */
+        setOcr(null)
+        retagCapture(name, 'fuel')
+        toast('오피넷 유가 화면으로 보여 유가 캡처로 옮겼습니다.')
+        runFuelOcr(dataUrl, name, true)
+        return
+      }
       if (!r.kms.length) {
         setOcr({ busy: false, name: name, kms: [], tolls: r.tolls, error: '캡처에서 거리(km)를 찾지 못했습니다. 거리 숫자(예: 69.4km)가 크게 보이게 다시 캡처하거나 직접 입력하세요.' })
         toast('거리를 읽지 못했습니다. 직접 입력하세요.', 'err')
@@ -539,6 +598,103 @@ export default function App() {
       setOcr({ busy: false, name: name, kms: [], error: '자동 인식을 쓸 수 없습니다(인터넷 연결 또는 인식 엔진 로드 실패). 거리를 직접 입력하세요.' })
       toast('자동 인식에 실패했습니다. 거리를 직접 입력하세요.', 'err')
     }
+  }
+
+  /* ---------- 오피넷 캡처 → 날짜별 유가 자동 저장 ----------
+     날짜 · 유종 · 값을 뚜렷하게 읽고 확대 재확인까지 통과한 행만 자동 저장한다.
+     저장된 날짜가 유가 기준일과 같으면 아래 효과(effect)가 유가 칸에 바로 넣는다. */
+  function saveFuelEntries(list, src) {
+    updFuelLog((log) => {
+      let next = log
+      list.forEach((e) => { next = putFuels(next, e.date, e.prices, src || 'ocr', e.region || '') })
+      return next
+    })
+  }
+
+  async function runFuelOcr(dataUrl, name, rerouted) {
+    setFuelOcr({ busy: true, progress: 0, name: name })
+    try {
+      const mod = await import('./lib/ocr.js')
+      const r = await mod.recognizeFuel(dataUrl, (p) => setFuelOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), 'kor+eng')
+      if (!r.rows.length) {
+        if (r.looksLikeRoute && !rerouted && showDistance) {
+          setFuelOcr(null)
+          retagCapture(name, 'distance')
+          toast('지도 길찾기 화면으로 보여 거리 캡처로 옮겼습니다.')
+          runOcr(dataUrl, name, true)
+          return
+        }
+        setFuelOcr({ busy: false, name: name, saved: [], cands: [], error: '캡처에서 유가를 찾지 못했습니다. 오피넷 평균판매가격 표(날짜 · 유종 · 가격)가 보이게 다시 캡처하거나 유가를 직접 입력하세요.' })
+        toast('유가를 읽지 못했습니다.', 'err')
+        return
+      }
+      const plan = mod.planFuel(r, { region: (s.opt && s.opt.fuelRegion) || '' })
+      if (plan.save.length) saveFuelEntries(plan.save, 'ocr')
+      setFuelOcr({ busy: false, name: name, saved: plan.save, cands: plan.cands, regions: plan.regions, korean: r.langs !== 'eng' })
+      const base = s.car.baseDate
+      const hit = plan.save.filter((e) => e.date === base && Number(e.prices[s.car.fuelType]) > 0)[0]
+      if (hit) toast('오피넷 캡처에서 ' + base + ' ' + s.car.fuelType + ' ' + price2(hit.prices[s.car.fuelType]) + '원을 읽어 유가에 넣었습니다.')
+      else if (plan.save.length) toast('유가 ' + plan.save.length + '일치를 날짜별 유가에 저장했습니다.' + (base ? ' 기준일(' + base + ') 값은 캡처에 없습니다.' : ''))
+      else if (plan.regions) toast('지역별 표입니다. 쓸 지역을 한 번 골라 주세요.')
+      else toast('유가 값을 읽었지만 날짜를 확신하지 못했습니다. 오른쪽에서 눌러 저장하세요.', 'err')
+    } catch (e) {
+      setFuelOcr({ busy: false, name: name, saved: [], cands: [], error: '자동 인식을 쓸 수 없습니다(인터넷 연결 또는 인식 엔진 로드 실패). 유가를 직접 입력하세요.' })
+      toast('유가 자동 인식에 실패했습니다. 직접 입력하세요.', 'err')
+    }
+  }
+
+  /* 유가 칸을 직접 고치면 그 값을 기준일의 유가로 기억한다 (다음에 같은 날짜면 자동 입력) */
+  function setFuelPrice(v) {
+    const d = s.car.baseDate || today()
+    up('car', { fuelPrice: v, priceAsOf: d })
+    if (s.car.fuelType) updFuelLog((log) => putFuel(log, d, s.car.fuelType, num(v), 'user'))
+  }
+
+  /* 기준일 · 유종에 맞는 저장값이 있으면 유가 칸에 자동으로 넣는다 */
+  const logPrice = fuelOn(fuelLog, s.car.baseDate, s.car.fuelType)
+  useEffect(() => {
+    if (!(logPrice > 0) || s.car.mode === 'unit') return
+    if (num(s.car.fuelPrice) !== logPrice || s.car.priceAsOf !== s.car.baseDate) {
+      up('car', { fuelPrice: logPrice, priceAsOf: s.car.baseDate })
+    }
+  }, [logPrice, s.car.baseDate, s.car.fuelPrice, s.car.priceAsOf, s.car.mode, up])
+
+  const backLogPrice = s.trip.roundTrip && dateOnly(s.trip.endAt) && dateOnly(s.trip.endAt) !== dateOnly(s.trip.startAt)
+    ? fuelOn(fuelLog, dateOnly(s.trip.endAt), s.car.fuelType) : 0
+  const fuelList = fuelRows(fuelLog)
+  const fuelCols = LOG_FUELS.concat(['전기', '수소']).filter((t) => t === s.car.fuelType || fuelList.some((r) => Number(r.p[t]) > 0))
+  const fuelNear = logPrice > 0 ? null : nearestFuel(fuelLog, s.car.baseDate, s.car.fuelType)
+  const md = (d) => String(d || '').slice(5).replace('-', '/')
+
+  /* 표의 날짜를 누르면 그 날짜를 유가 기준일로 삼는다 (그날 값이 유가에 들어감) */
+  function pickFuelDate(d) {
+    up('car', { baseDate: d, baseDateManual: d !== dateOnly(s.trip.startAt) })
+    toast('유가 기준일을 ' + d + ' 로 바꿨습니다.' + (fuelOn(fuelLog, d, s.car.fuelType) > 0 ? ' 그날 ' + s.car.fuelType + ' 값이 자동으로 들어갑니다.' : ''))
+  }
+
+  /* 후보(날짜나 열을 확신하지 못한 값)를 눌러 저장 */
+  function saveCand(i, date) {
+    const cd = fuelOcr && fuelOcr.cands && fuelOcr.cands[i]
+    if (!cd || !cd.prices || !date) return
+    saveFuelEntries([{ date: date, prices: cd.prices, region: cd.label || '' }], 'ocr')
+    setFuelOcr((o) => Object.assign({}, o, { cands: o.cands.filter((_, k) => k !== i), saved: (o.saved || []).concat([{ date: date, prices: cd.prices }]) }))
+    toast(date + ' 유가로 저장했습니다.')
+  }
+  function saveRawPrice(v) {
+    const d = s.car.baseDate || dateOnly(s.trip.startAt) || today()
+    if (!s.car.fuelType) return
+    updFuelLog((log) => putFuel(log, d, s.car.fuelType, v, 'ocr'))
+    toast(d + ' ' + s.car.fuelType + ' ' + price2(v) + '원으로 저장했습니다.')
+  }
+  function pickRegion(row) {
+    const reg = fuelOcr && fuelOcr.regions
+    if (!reg) return
+    const d = reg.date || s.car.baseDate
+    if (!d) { toast('출장 시작일(유가 기준일)을 먼저 입력하세요.', 'err'); return }
+    setOpt('fuelRegion', row.label)
+    saveFuelEntries([{ date: d, prices: row.prices, region: row.label }], 'ocr')
+    setFuelOcr((o) => Object.assign({}, o, { regions: null, saved: (o.saved || []).concat([{ date: d, prices: row.prices, region: row.label }]) }))
+    toast(row.label + ' 기준 ' + d + ' 유가를 저장했습니다. 다음부터는 ' + row.label + ' 행을 자동으로 씁니다.')
   }
 
   /* ---------- 경유지 · 상행/하행 ----------
@@ -620,7 +776,7 @@ export default function App() {
     if (!pre) { up('car', { carType: carType }); return }
     up('car', {
       carType: pre.carType, fuelType: pre.fuelType,
-      fuelPrice: pre.fuelPrice, efficiency: pre.efficiency, baseDate: pre.baseDate,
+      fuelPrice: pre.fuelPrice, efficiency: pre.efficiency, priceAsOf: rates.baseDate,
     })
     toast(carType + ' 기준단가 적용 · ' + pre.fuelType + ' ' + (pre.fuelPrice > 0 ? pre.fuelPrice + fuelUnits(pre.fuelType).price : '단가 직접 입력') + ', 연비 ' + pre.efficiency + fuelUnits(pre.fuelType).eff)
   }
@@ -648,17 +804,25 @@ export default function App() {
     toast('기준단가를 초기값으로 되돌렸습니다.')
   }
 
-  /* 차종 기본단가는 최초 1회 자동 적용 */
+  /* 차종 기본단가는 최초 1회 자동 적용 (단가 확인일 priceAsOf 기록) */
   useEffect(() => {
-    if (s.car.baseDate) return
+    if (s.car.priceAsOf) return
+    if (num(s.car.fuelPrice) > 0 && s.car.baseDate) { up('car', { priceAsOf: s.car.baseDate }); return }
     const pre = carPreset(rates, s.car.carType)
     if (pre) {
       up('car', {
         fuelType: pre.fuelType, fuelPrice: pre.fuelPrice,
-        efficiency: pre.efficiency, baseDate: pre.baseDate,
+        efficiency: pre.efficiency, priceAsOf: rates.baseDate,
       })
     }
-  }, [s.car.baseDate, s.car.carType, rates, up])
+  }, [s.car.priceAsOf, s.car.baseDate, s.car.fuelPrice, s.car.carType, rates, up])
+
+  /* 유가 기준일은 출장 시작일을 자동으로 따라간다 (직접 고치면 고정) */
+  useEffect(() => {
+    if (s.car.baseDateManual) return
+    const d = dateOnly(s.trip.startAt) || ''
+    if (d && d !== s.car.baseDate) up('car', { baseDate: d })
+  }, [s.trip.startAt, s.car.baseDateManual, s.car.baseDate, up])
 
   /* 출장 일시 → 일비 · 식비 일수 · 숙박일 자동 */
   useEffect(() => {
@@ -872,9 +1036,18 @@ export default function App() {
           receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: kind }]),
         }))
         if (kind === 'distance') runOcr(r.data, label)
+        if (kind === 'fuel') {
+          /* 표의 작은 숫자를 읽어야 하므로 줄이기 전 원본으로 인식한다 (너무 크면 줄인 그림으로) */
+          let src = r.data
+          if (f.size <= 12 * 1024 * 1024) {
+            try { src = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f) }) } catch (e) { src = r.data }
+          }
+          runFuelOcr(src, label)
+        }
         toast(isDoc
           ? (kind === 'toll' ? '통행료' : '승차권') + ' 영수증을 추가했습니다. 문서 끝 증빙자료에 그림으로 들어갑니다.'
-          : (kind === 'fuel' ? '유가' : '거리') + ' 확인 캡처를 추가했습니다. 운임비 산출내역 양식의 해당 칸에 들어갑니다.')
+          : kind === 'fuel' ? '유가 캡처를 추가했습니다. 날짜와 유가를 읽는 중입니다…'
+          : '거리 확인 캡처를 추가했습니다. 운임비 산출내역 양식의 해당 칸에 들어갑니다.')
       } catch (e) { toast(f.name + ' : 이미지를 읽지 못했습니다.', 'err') }
     }
   }
@@ -884,7 +1057,7 @@ export default function App() {
   const pasteRef = useRef(null)
   pasteRef.current = (files, zone) => {
     if (step === 2 && (zone === 'toll' || zone === 'ticket')) { addCapture(zone, files); return true }
-    if (step === 2 && showCarCards && zone === 'fuel') { addCapture('fuel', files); return true }
+    if (showCarCards && zone === 'fuel') { addCapture('fuel', files); return true }
     /* 영역을 지정하지 않은 붙여넣기 : 대중교통만 쓰면 승차권, 차량이면 거리 캡처 */
     if (step === 2 && !showCarCards && showFareCard) { addCapture('ticket', files); return true }
     if (step === 2 && showDistance) { addCapture('distance', files); return true }
@@ -990,6 +1163,7 @@ export default function App() {
     const fuel = Object.assign({}, rates.fuel)
     fuel[t] = { v: num(s.car.fuelPrice), src: 'user' }
     patchRates({ fuel: fuel, baseDate: s.car.baseDate || today() })
+    up('car', { priceAsOf: s.car.baseDate || today() })
     toast(t + ' ' + won(s.car.fuelPrice) + fuelUnits(t).price + ' 을 기준단가표에 저장했습니다.')
   }
 
@@ -1000,7 +1174,7 @@ export default function App() {
   /* ---------- backup ---------- */
 
   function backup() {
-    const blob = new Blob([JSON.stringify({ state: s, routes: loadRoutes(), people: loadPeople() }, null, 2)],
+    const blob = new Blob([JSON.stringify({ state: s, routes: loadRoutes(), people: loadPeople(), fuelLog: fuelLog }, null, 2)],
       { type: 'application/json' })
     download(blob, 'yeobi_backup_' + today() + '.json')
     toast('백업 파일을 저장했습니다.')
@@ -1024,6 +1198,17 @@ export default function App() {
         if (lost) toast('증빙 파일 ' + lost + '건은 정산데이터.json 에 내용이 없어 복원되지 않았습니다. 다시 첨부하세요.', 'err')
         if (j.routes) { localStorage.setItem('yeobi.v3.routes', JSON.stringify(j.routes)); setRoutes(j.routes) }
         if (j.people) { localStorage.setItem('yeobi.v3.people', JSON.stringify(j.people)); setPeople(j.people) }
+        if (j.fuelLog && typeof j.fuelLog === 'object') {
+          /* 날짜별 유가는 지금 것에 합친다 (같은 날짜 · 유종은 백업 값으로) */
+          updFuelLog((log) => {
+            let next = log
+            Object.keys(j.fuelLog).forEach((d) => {
+              const e = j.fuelLog[d]
+              if (e && e.p) Object.keys(e.p).forEach((ty) => { next = putFuel(next, d, ty, e.p[ty], (e.src && e.src[ty]) || 'user', e.region || '') })
+            })
+            return next
+          })
+        }
         if (!lost) toast('백업을 복원했습니다.')
       } catch (e) { toast('복원 실패: 올바른 백업 파일이 아닙니다.', 'err') }
     }
@@ -1058,7 +1243,7 @@ export default function App() {
     const fresh = JSON.parse(JSON.stringify(DEFAULTS))
     fresh.basic = Object.assign({}, s.basic, { applyDate: today() })
     ;['origin', 'transport', 'area', 'roundTrip'].forEach((k) => { fresh.trip[k] = s.trip[k] })
-    ;['useApi', 'apiProvider', 'apiKey', 'carType', 'fuelType', 'fuelPrice', 'efficiency', 'baseDate', 'mode', 'unitRate', 'driver']
+    ;['useApi', 'apiProvider', 'apiKey', 'carType', 'fuelType', 'fuelPrice', 'efficiency', 'priceAsOf', 'mode', 'unitRate', 'driver']
       .forEach((k) => { fresh.car[k] = s.car[k] })
     fresh.opt = Object.assign({}, s.opt)
     ;['autoSum', 'sumLevel', 'gaejosik'].forEach((k) => { fresh.report[k] = s.report[k] })
@@ -1135,7 +1320,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.1</span>
+          <span className="brand__ver">v7.2</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -1582,7 +1767,7 @@ export default function App() {
               <Card
                 title="차량 · 단가 자동 적용"
                 sub={s.car.mode === 'unit' ? 'km당 단가' : '유가 ÷ 연비'}
-                right={<span className="badge">기준일 {s.car.baseDate || rates.baseDate}</span>}
+                right={<span className="badge">기준일 {s.car.baseDate || dateOnly(s.trip.startAt) || '출장일 입력 전'}</span>}
               >
                 <div className="stack">
                   <div className="grid">
@@ -1591,7 +1776,7 @@ export default function App() {
                     </Field>
                     <Field label="유종" span={3}>
                       <Select value={s.car.fuelType}
-                        onChange={(v) => up('car', { fuelType: v, fuelPrice: rates.fuel[v] ? rates.fuel[v].v : num(s.car.fuelPrice) })}
+                        onChange={(v) => up('car', { fuelType: v, fuelPrice: rates.fuel[v] ? rates.fuel[v].v : num(s.car.fuelPrice), priceAsOf: rates.baseDate })}
                         options={FUEL_TYPES} />
                     </Field>
                     <Field label="운전자" span={4} hint="산출내역에 기재됩니다.">
@@ -1613,8 +1798,10 @@ export default function App() {
                     ) : (
                       <>
                         <Field label={fuelUnits(s.car.fuelType).name} span={4}
-                          hint={(s.car.fuelType === '전기' || s.car.fuelType === '수소') ? '전기 · 수소는 충전 단가를 직접 입력' : '기준단가표 · ' + (s.car.fuelType || '')}>
-                          <Money value={num(s.car.fuelPrice)} onChange={(v) => up('car', { fuelPrice: v })} unit={fuelUnits(s.car.fuelType).price} />
+                          hint={logPrice > 0 ? s.car.baseDate + ' 저장값 자동 입력'
+                            : (s.car.fuelType === '전기' || s.car.fuelType === '수소') ? '전기 · 수소는 충전 단가를 직접 입력'
+                            : (s.car.priceAsOf && s.car.priceAsOf !== s.car.baseDate ? s.car.priceAsOf + ' 확인값 · 기준일 유가 아님' : '기준단가표 · ' + (s.car.fuelType || ''))}>
+                          <Price value={num(s.car.fuelPrice)} onChange={setFuelPrice} unit={fuelUnits(s.car.fuelType).price} />
                         </Field>
                         <Field label="연비" span={4} hint="차종 기본 연비">
                           <Decimal value={s.car.efficiency} onChange={(v) => up('car', { efficiency: v })} unit={fuelUnits(s.car.fuelType).eff} />
@@ -1632,8 +1819,11 @@ export default function App() {
                   {s.car.mode !== 'unit' ? (
                     <>
                       <div className="grid">
-                        <Field label="유가 기준일" span={4} hint="유가를 확인한 날짜(문서·감사 대비)">
-                          <Text type="date" value={s.car.baseDate || ''} onChange={set('car', 'baseDate')} />
+                        <Field label="유가 기준일" span={4} hint={s.car.baseDateManual ? '직접 지정한 날짜 (출장 시작일 아님)' : '출장 시작일 자동 · 바꾸면 고정'}>
+                          <div className="inputgroup">
+                            <Text type="date" value={s.car.baseDate || ''} onChange={(v) => up('car', { baseDate: v, baseDateManual: true })} />
+                            {s.car.baseDateManual ? <button className="btn btn--sm" onClick={() => up('car', { baseDate: dateOnly(s.trip.startAt) || '', baseDateManual: false })}>출장일로</button> : null}
+                          </div>
                         </Field>
                         <div className="field c4">
                           <label className="label">{fuelUnits(s.car.fuelType).name} 확인</label>
@@ -1656,18 +1846,24 @@ export default function App() {
                             hint="가는 날과 유가가 다르면 입력 → 양식에 날짜별 2행으로 나뉩니다.">
                             <Decimal value={s.car.fuelPrice2} onChange={(v) => up('car', { fuelPrice2: v })} unit={fuelUnits(s.car.fuelType).price} />
                           </Field>
+                          {backLogPrice > 0 && num(s.car.fuelPrice2) !== backLogPrice ? (
+                            <div className="field c4">
+                              <label className="label">오는 날({dateOnly(s.trip.endAt).slice(5).replace('-', '/')}) 저장값</label>
+                              <button type="button" className="btn" onClick={() => up('car', { fuelPrice2: String(backLogPrice) })}>{price2(backLogPrice)} 넣기</button>
+                            </div>
+                          ) : null}
                         </div>
                       ) : null}
                       <Note>
-                        오피넷에서 기관 규정이 정한 기준(예: 출장일 유가)의 유가를 확인해 위 <strong>유가</strong> 칸에 입력하세요.
-                        <strong> 이 유가를 저장</strong>을 누르면 기준일과 함께 기준단가표에 저장되어, 다음에는 자동 입력됩니다.
+                        오피넷 <strong>평균판매가격</strong> 화면을 캡처해 붙여넣으면 <strong>날짜와 유가를 읽어 자동 입력</strong>하고, 캡처는 산출내역의 '유가' 칸에 들어갑니다.
+                        한 번 읽은 날짜는 <strong>날짜별 유가</strong>에 쌓여, 다음부터는 기준일만 맞으면 캡처 없이 자동 입력됩니다.
                       </Note>
                       <div className="drop" data-paste="fuel" tabIndex={0}
                         onClick={() => fuelRef.current && fuelRef.current.click()}
                         onDragOver={(e) => { e.preventDefault() }}
                         onDrop={(e) => { e.preventDefault(); addCapture('fuel', e.dataTransfer.files) }}>
-                        <span className="drop__t">유가 캡처 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택</span>
-                        <span className="drop__s">운임비 산출내역의 '유가' 칸에 들어갑니다 (오피넷 화면)</span>
+                        <span className="drop__t">오피넷 캡처 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택</span>
+                        <span className="drop__s">날짜 · 유가 자동 입력 + 운임비 산출내역의 '유가' 칸에 첨부</span>
                       </div>
                       <input ref={fuelRef} type="file" multiple accept="image/*" className="sr-only"
                         onChange={(e) => { addCapture('fuel', e.target.files); e.target.value = '' }} />
@@ -1843,7 +2039,7 @@ export default function App() {
                 right={<button className="btn btn--sm btn--ghost" onClick={restoreRates}>초기값 복원</button>}
               >
                 <div className="grid">
-                  <Field label="기준일" span={4} hint="유가 적용 기준일">
+                  <Field label="단가 확인일" span={4} hint="아래 기본 유가를 확인한 날짜">
                     <Text type="date" value={rates.baseDate} onChange={(v) => patchRates({ baseDate: v })} />
                   </Field>
                   <Field label="km당 단가" span={4}>
@@ -2334,6 +2530,108 @@ export default function App() {
           ) : (
             <div className="checkchip checkchip--ok"><b>점검 통과</b><span>필수 항목이 모두 채워졌습니다.</span></div>
           )}
+
+          {showCarCards && s.car.mode !== 'unit' ? (
+            <Card title="날짜별 유가"
+              right={<a className="btn btn--sm" target="_blank" rel="noreferrer" href={OPINET_AVG_URL}>오피넷 열기</a>}>
+              <div className="stack" style={{ gap: 8 }}>
+                <div className={'fuelnow' + (logPrice > 0 ? ' fuelnow--ok' : '')}>
+                  <span className="fuelnow__k">기준일 {s.car.baseDate ? md(s.car.baseDate) : '미정'} · {s.car.fuelType || '유종'}</span>
+                  <span className="fuelnow__v">{logPrice > 0 ? price2(logPrice) + (((fuelLog[s.car.baseDate] || {}).src || {})[s.car.fuelType] === 'user' ? ' 직접 입력' : ' 자동 입력') : '저장된 값 없음'}</span>
+                </div>
+                {fuelNear && s.car.baseDate ? (
+                  <div className="help">
+                    가장 가까운 저장값 {md(fuelNear.date)} · {price2(fuelNear.v)} ({fuelNear.gap}일 차이){' '}
+                    <button type="button" className="linkbtn" onClick={() => pickFuelDate(fuelNear.date)}>이 날짜를 기준일로</button>
+                  </div>
+                ) : null}
+                <div className="drop drop--sm" data-paste="fuel" tabIndex={0}
+                  onClick={() => fuelRef2.current && fuelRef2.current.click()}
+                  onDragOver={(e) => { e.preventDefault() }}
+                  onDrop={(e) => { e.preventDefault(); addCapture('fuel', e.dataTransfer.files) }}>
+                  <span className="drop__t">오피넷 캡처 붙여넣기</span>
+                  <span className="drop__s">클릭 후 Ctrl+V · 끌어놓기 · 날짜와 유가를 읽어 저장</span>
+                </div>
+                <input ref={fuelRef2} type="file" multiple accept="image/*" className="sr-only"
+                  onChange={(e) => { addCapture('fuel', e.target.files); e.target.value = '' }} />
+
+                {fuelOcr ? (
+                  <div className={'fuelocr' + (fuelOcr.error ? ' fuelocr--warn' : '')}>
+                    {fuelOcr.busy ? (
+                      <>캡처에서 유가를 읽는 중… {Math.round((fuelOcr.progress || 0) * 100)}%<br /><span className="help">처음 한 번은 인식 데이터를 내려받습니다. 이미지는 외부로 전송되지 않습니다.</span></>
+                    ) : fuelOcr.error ? fuelOcr.error : (
+                      <>
+                        {fuelOcr.saved && fuelOcr.saved.length ? (
+                          <div><strong>저장됨</strong> {fuelOcr.saved.map((e) => md(e.date) + (e.region ? '(' + e.region + ')' : '')).join(' · ')}</div>
+                        ) : null}
+                        {fuelOcr.regions ? (
+                          <div>
+                            <strong>지역별 표{fuelOcr.regions.date ? ' (' + md(fuelOcr.regions.date) + ')' : ''}</strong> — 쓸 지역을 한 번 고르면 다음부터 자동입니다.
+                            <div className="chips">
+                              {fuelOcr.regions.rows.map((r) => (
+                                <button key={r.label} type="button" className="btn btn--sm" onClick={() => pickRegion(r)}>{r.label}</button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                        {fuelOcr.cands && fuelOcr.cands.length ? (
+                          <div>
+                            <strong>확인이 필요한 값</strong> — {fuelOcr.korean === false ? '한글 인식 데이터를 받지 못해 날짜를 읽지 못했습니다. ' : ''}캡처와 비교해 맞는 행만 누르세요.
+                            {fuelOcr.cands.slice(0, 8).map((cd, i) => (
+                              <div className="fuelcand" key={i}>
+                                {cd.prices ? (
+                                  <>
+                                    <span>{(fuelOcr.cands.length > 1 ? (i + 1) + '행 · ' : '') + (cd.label ? cd.label + ' · ' : '') + LOG_FUELS.filter((t) => cd.prices[t] > 0).map((t) => t + ' ' + price2(cd.prices[t])).join(' · ')}</span>
+                                    <span className="chips">
+                                      {cd.date && cd.date !== s.car.baseDate ? <button type="button" className="btn btn--sm" onClick={() => saveCand(i, cd.date)}>{md(cd.date)}로 저장</button> : null}
+                                      {s.car.baseDate ? <button type="button" className="btn btn--sm" onClick={() => saveCand(i, s.car.baseDate)}>기준일({md(s.car.baseDate)})로 저장</button> : null}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="chips">
+                                    {cd.raw.slice(0, 6).map((v, k) => (
+                                      <button key={k} type="button" className="btn btn--sm" onClick={() => saveRawPrice(v)}>{price2(v)} → {s.car.fuelType}</button>
+                                    ))}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                ) : null}
+
+                {fuelList.length ? (
+                  <div className="fueltable">
+                    <table>
+                      <thead>
+                        <tr><th>날짜</th>{fuelCols.map((t) => <th key={t} className={t === s.car.fuelType ? 'is-cur' : ''}>{t}</th>)}<th aria-label="삭제" /></tr>
+                      </thead>
+                      <tbody>
+                        {fuelList.map((r) => (
+                          <tr key={r.date} className={r.date === s.car.baseDate ? 'is-base' : ''}>
+                            <td>
+                              <button type="button" className="linkbtn" title="이 날짜를 유가 기준일로" onClick={() => pickFuelDate(r.date)}>{r.date.slice(2).replace(/-/g, '.')}</button>
+                              {r.region ? <span className="fueltable__reg">{r.region}</span> : null}
+                            </td>
+                            {fuelCols.map((t) => <td key={t} className={'num' + (t === s.car.fuelType ? ' is-cur' : '')}>{Number(r.p[t]) > 0 ? price2(r.p[t]) : '-'}</td>)}
+                            <td><button type="button" className="linkbtn linkbtn--x" title="이 날짜 삭제" onClick={() => updFuelLog((log) => delFuelDate(log, r.date))}>×</button></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="help">아직 저장된 유가가 없습니다. 오피넷 캡처를 붙여넣거나 유가를 직접 입력하면 날짜별로 쌓입니다.</div>
+                )}
+                {s.opt && s.opt.fuelRegion ? (
+                  <div className="help">지역별 표는 <b>{s.opt.fuelRegion}</b> 행을 씁니다. <button type="button" className="linkbtn" onClick={() => setOpt('fuelRegion', '')}>지역 다시 고르기</button></div>
+                ) : null}
+              </div>
+            </Card>
+          ) : null}
 
           <Card title="별지 제3호서식 청구액">
             <div className="kv">

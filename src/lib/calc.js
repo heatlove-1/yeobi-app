@@ -18,7 +18,7 @@ export const DEFAULTS = {
   car: {
     useApi: false, apiProvider: 'kakao', apiKey: '',
     carType: '승용차(경유)', fuelType: '경유',
-    distance: 0, distSource: '', baseDate: '',
+    distance: 0, distSource: '', baseDate: '', baseDateManual: false, priceAsOf: '',
     fuelPrice: 1817.68, efficiency: 12.52, unitRate: 350,
     mode: 'efficiency', toll: 0, parking: 0,
     tollItems: [], parkItems: [], driver: '', fuelPrice2: '',
@@ -402,9 +402,9 @@ export function isSharedMode() {
 function store(forceLocal) {
   try { return !forceLocal && isSharedMode() ? sessionStorage : localStorage } catch (e) { return localStorage }
 }
-/* 이 브라우저에 남은 입력 · 경로 · 인물 · 단가를 모두 지운다 (화면 설정은 유지) */
+/* 이 브라우저에 남은 입력 · 경로 · 인물 · 단가 · 날짜별 유가를 모두 지운다 (화면 설정은 유지) */
 export function wipeAllData() {
-  const keys = [KEY, KEY_ROUTES, KEY_PEOPLE, KEY_RATES_NAME]
+  const keys = [KEY, KEY_ROUTES, KEY_PEOPLE, KEY_RATES_NAME, 'yeobi.v1.fuelLog']
   ;[localStorage, sessionStorage].forEach(function (st) {
     try { keys.forEach(function (k) { st.removeItem(k) }) } catch (e) { /* ignore */ }
   })
