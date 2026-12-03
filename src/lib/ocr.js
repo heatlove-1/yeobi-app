@@ -43,6 +43,20 @@ export function parseRouteText(text) {
   return { kms: kms.slice(0, 6), tolls: tolls.slice(0, 4), raw: t }
 }
 
+/* 캡처에 적힌 출발 · 도착 이름의 순서로 상행(출발→도착) / 하행(도착→출발)을 알아낸다. 못 알아내면 null */
+export function detectDirection(text, origin, dest) {
+  const norm = function (v) { return String(v || '').replace(/특별자치시|특별자치도|특별시|광역시/g, '').replace(/[^0-9A-Za-z가-힣]/g, '') }
+  const t = norm(text)
+  const key = function (v) { const n = norm(v); return n.length >= 3 ? n.slice(0, Math.min(5, n.length)) : '' }
+  const ko = key(origin)
+  const kd = key(dest)
+  if (!ko || !kd || ko === kd) return null
+  const io = t.indexOf(ko)
+  const id = t.indexOf(kd)
+  if (io < 0 || id < 0 || io === id) return null
+  return io < id ? 'up' : 'back'
+}
+
 /* ---------- 이미지 준비 ---------- */
 
 function loadImage(src) {

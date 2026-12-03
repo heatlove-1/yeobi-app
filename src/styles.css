@@ -818,3 +818,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .checkchip span{font-size:12px;opacity:.85;line-height:1.4}
 .checkchip--err{border-color:#d9534f;background:rgba(217,83,79,.1)}
 .checkchip--ok{border-color:#3a9d5d;background:rgba(58,157,93,.1);cursor:default}
+
+/* ---- 거리 카드 : 캡처 우선 흐름 ---- */
+.routebar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid rgba(128,128,128,.28);border-radius:10px;font-size:14px}
+.routebar__pt{font-weight:700}
+.routebar__arr{opacity:.6}
+.routebar .btn{margin-left:auto}
+.distresult{display:flex;flex-wrap:wrap;gap:8px}
+.distresult>div{flex:1 1 130px;display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:10px;background:rgba(128,128,128,.1)}
+.distresult span{font-size:12px;opacity:.7}
+.distresult b{font-size:16px;font-variant-numeric:tabular-nums}
+details.adv{border:1px solid rgba(128,128,128,.28);border-radius:10px;padding:10px 12px}
+details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}

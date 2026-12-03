@@ -523,9 +523,13 @@ export default function App() {
         return
       }
       if (r.refined) {
-        applyKm(r.kms[0], 'auto')
+        /* 캡처 속 출발 · 도착 순서로 상행/하행을 스스로 구분한다 (경유지가 있으면 구간 순서대로) */
+        const hasVia = [s.car.via1, s.car.via2].some((v) => String(v || '').trim())
+        const dir = hasVia ? null : mod.detectDirection(r.text, s.trip.origin, s.trip.dest)
+        const target = dir === 'back' && !s.trip.roundTrip ? 'auto' : (dir || 'auto')
+        applyKm(r.kms[0], target)
         setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: true })
-        toast('캡처에서 ' + r.kms[0] + 'km 를 인식해 거리에 넣었습니다. 화면과 같은지 확인하세요.')
+        toast('캡처에서 ' + r.kms[0] + 'km 를 인식해 ' + (dir === 'back' && s.trip.roundTrip ? '하행' : dir === 'up' ? '상행' : '거리') + '에 넣었습니다. 화면과 같은지 확인하세요.')
       } else {
         /* 확대 재확인에 실패한 값은 틀릴 수 있어 자동 입력하지 않는다 */
         setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: false })
@@ -1333,15 +1337,12 @@ export default function App() {
               >
                 <div className="stack">
                   <div className="grid">
-                    <Field label="교통수단" span={5} hint="선택에 따라 아래 입력 항목이 바뀝니다.">
-                      <Select value={s.trip.transport} onChange={setTransport} options={TRANSPORTS} />
-                    </Field>
-                    <div className="field c3">
-                      <label className="label">왕복 여부</label>
-                      <div style={{ height: 38, display: 'flex', alignItems: 'center' }}>
-                        <Switch checked={s.trip.roundTrip}
-                          onChange={(v) => up('trip', { roundTrip: v })}
-                          text={s.trip.roundTrip ? '왕복' : '편도'} />
+                    <div className="field c8">
+                      <label className="label">이용 수단</label>
+                      <div className="inline" style={{ minHeight: 38, alignItems: 'center', gap: 8 }}>
+                        <b>{s.trip.transport}</b>
+                        <span className="help">{s.trip.roundTrip ? '왕복' : '편도'} · 출장정보에서 정한 값입니다.</span>
+                        <button type="button" className="btn btn--sm btn--ghost" onClick={() => setStep(1)}>변경</button>
                       </div>
                     </div>
                     <Field label="정산 반영 운임" span={4} hint="이 수단으로 산정된 금액">
@@ -1355,148 +1356,48 @@ export default function App() {
                 </div>
               </Card>
 
-              {showDistance ? (
+{showDistance ? (
               <Card
-                title={showCarCards ? '거리 · 자동 산출' : '거리 · 자동 산출 (참고용)'}
-                sub={num(s.car.distance) > 0 ? distLabel(s.car.distSource) : '출발지 · 목적지 입력 대기'}
+                title={showCarCards ? '거리 · 자동 입력' : '거리 (참고용)'}
+                sub={num(s.car.distance) > 0 ? distLabel(s.car.distSource) : '지도 캡처를 올리면 자동 입력'}
                 right={<span className={'badge ' + (s.car.useApi ? 'badge--warn' : 'badge--ok')}>
                   {s.car.useApi ? '외부 전송 발생' : '완전 로컬'}
                 </span>}
               >
                 <div className="stack">
-                  <div className="grid">
-                    <Field label="출발지" span={4}>
-                      <Text value={s.trip.origin} onChange={set('trip', 'origin')} list="placeBook"
-                        placeholder="예) 부산광역시교육청" />
-                    </Field>
-                    <Field label="목적지" span={4}>
-                      <Text value={s.trip.dest} onChange={set('trip', 'dest')} list="placeBook"
-                        placeholder="예) 대전 동구 태전로" />
-                    </Field>
-                    <div className="field c4">
-                      <label className="label">다시 산출</label>
-                      <button type="button" className="btn"
-                        onClick={() => resolveDistance(s.trip.origin, s.trip.dest, false)}>
-                        거리 자동 산출
-                      </button>
-                    </div>
-
-                    <Field label="편도 거리" span={4} required
-                      hint={s.car.distSource === 'estimate' ? '추정값 · 확인 후 수정' : null}>
-                      <Decimal value={s.car.distance}
-                        onChange={(v) => up('car', { distance: v, distSource: 'manual' })} unit="km" />
-                    </Field>
-                    <Field label="총 운행거리" span={4} hint={s.trip.roundTrip ? '왕복 적용' : '편도'}>
-                      <div className="inputgroup">
-                        <input className="input input--num" readOnly value={c.dist} />
-                        <span className="inputgroup__unit">km</span>
-                      </div>
-                    </Field>
-                    <div className="field c4">
-                      <label className="label">확정값 저장</label>
-                      <button type="button" className="btn" onClick={keepRoute}>이 경로 거리 저장</button>
-                    </div>
+                  <div className="routebar">
+                    <span className="routebar__pt">{s.trip.origin || '출발지 미입력'}</span>
+                    <span className="routebar__arr">{s.trip.roundTrip ? '⇄' : '→'}</span>
+                    <span className="routebar__pt">{s.trip.dest || '목적지 미입력'}</span>
+                    <button type="button" className="btn btn--sm btn--ghost" onClick={() => setStep(1)}>출장정보에서 수정</button>
                   </div>
-
-                  <Note kind={s.car.distSource === 'estimate' ? 'warn' : 'accent'}>
-                    {s.car.distSource === 'saved'
-                      ? '이전에 저장한 확정 거리를 그대로 적용했습니다.'
-                      : s.car.distSource === 'estimate'
-                        ? '내장 지역 좌표표로 계산한 추정 거리입니다. 실제 주행거리와 차이가 있을 수 있으니 확인 후 “이 경로 거리 저장”을 누르면, 다음부터는 저장한 값이 먼저 쓰입니다.'
-                        : s.car.distSource === 'api'
-                          ? '지도 API가 조회한 도로거리입니다.'
-                          : '출발지 · 목적지에 지역명(시 · 군 · 구)이 들어가면 거리가 자동으로 채워집니다. 인식되지 않으면 거리를 직접 입력하고 저장해 두세요.'}
-                  </Note>
-
-                  <div className="divider" />
-
-                  <div className="subhead">경유지 · 상행 / 하행 거리</div>
-                  <div className="grid">
-                    <Field label="경유지 1 (선택)" span={6} hint="경유가 없으면 비워 두세요.">
-                      <Text value={s.car.via1} onChange={set('car', 'via1')} list="placeBook" placeholder="예) 김천" />
-                    </Field>
-                    <Field label="경유지 2 (선택)" span={6}>
-                      <Text value={s.car.via2} onChange={set('car', 'via2')} list="placeBook" placeholder="예) 대전" />
-                    </Field>
-                  </div>
-                  {vias.length ? (
-                    <div className="stack">
-                      <div className="rowhead" style={{ gridTemplateColumns: '1fr 140px 150px' }}>
-                        <span>상행 구간 (출발 → 경유 → 도착)</span><span>거리</span><span>지도</span>
-                      </div>
-                      <div className="rows">
-                        {viaPts.slice(0, -1).map((pt, i) => (
-                          <div className="row" key={i} style={{ gridTemplateColumns: '1fr 140px 150px' }}>
-                            <span style={{ fontSize: 13 }}>{(pt || '(비어 있음)') + ' → ' + (viaPts[i + 1] || '(비어 있음)')}</span>
-                            <div className="inputgroup">
-                              <input className="input input--num" inputMode="decimal"
-                                value={(s.car.legKm || [])[i] === undefined ? '' : (s.car.legKm || [])[i]}
-                                onChange={(e) => setLegKm(i, e.target.value.replace(/[^0-9.]/g, ''))} />
-                              <span className="inputgroup__unit">km</span>
-                            </div>
-                            <a className="btn btn--sm" target="_blank" rel="noreferrer"
-                              href={kakaoRouteUrl(pt, viaPts[i + 1])}>카카오맵 길찾기</a>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="inline">
-                        <button type="button" className="btn btn--sm" onClick={autoLegs}>구간 거리 자동 채우기</button>
-                        <span className="help">구간 합계가 위 <strong>편도(상행) 거리</strong>로 자동 입력됩니다 · 현재 {num(s.car.distance)}km</span>
-                      </div>
-                    </div>
+                  {!s.trip.origin || !s.trip.dest ? (
+                    <Note kind="warn">출발지 · 목적지는 <strong>출장정보 단계에서 한 번만</strong> 입력합니다. 여기서는 다시 입력하지 않습니다.</Note>
                   ) : null}
-                  {s.trip.roundTrip ? (
-                    <div className="grid">
-                      <Field label="하행 거리 (도착 → 출발)" span={4}
-                        hint="비우면 상행과 같은 거리로 계산합니다. 돌아오는 길이 다르면 입력하세요.">
-                        <Decimal value={s.car.distBack} onChange={(v) => up('car', { distBack: v })} unit="km" />
-                      </Field>
-                      <div className="field c4">
-                        <label className="label">하행 자동 · 지도</label>
-                        <div className="inline">
-                          <button type="button" className="btn btn--sm" onClick={autoBack}>하행 자동</button>
-                          <a className="btn btn--sm" target="_blank" rel="noreferrer"
-                            href={kakaoRouteUrl(s.trip.dest, s.trip.origin)}>카카오맵 길찾기</a>
-                        </div>
-                      </div>
-                    </div>
+
+                  <div className="distresult">
+                    <div><span>상행</span><b>{num(s.car.distance)}km</b></div>
+                    {s.trip.roundTrip ? (
+                      <div><span>하행</span><b>{num(s.car.distBack) > 0 ? num(s.car.distBack) : num(s.car.distance)}km{num(s.car.distBack) > 0 ? '' : ' (상행과 같음)'}</b></div>
+                    ) : null}
+                    <div><span>총 운행거리</span><b>{c.dist}km</b></div>
+                    <div><span>출처</span><b>{distLabel(s.car.distSource)}</b></div>
+                  </div>
+                  {s.car.distSource === 'estimate' ? (
+                    <Note kind="warn">지금 거리는 지역명으로 계산한 <strong>추정값</strong>입니다. 아래 ①②로 지도 캡처를 올리면 정확한 거리로 바뀝니다.</Note>
                   ) : null}
-                  <Note>
-                    <strong>경유 시 입력 유의</strong> — 상행은 <strong>출발 → 경유1 · 2 → 도착</strong>, 하행은 <strong>도착 → 출발</strong>로 거리를 확인합니다.
-                    {' '}상행과 하행 거리가 다르면 운임비 산출내역에 <strong>상행 · 하행 두 줄</strong>로 나뉘어 계산됩니다.
-                    {' '}경유지는 신청서 운임 비고에도 적힙니다.
-                  </Note>
 
-                  <div className="divider" />
+                  <div className="subhead">① 지도에서 자동차 길찾기 열기 (출발 · 도착이 자동 입력됩니다)</div>
+                  <div className="actions">
+                    <a className="btn btn--primary btn--sm" target="_blank" rel="noreferrer"
+                      href={kakaoRouteUrl(s.trip.origin, s.trip.dest)}>카카오맵 · 상행 (출발→도착)</a>
+                    {s.trip.roundTrip ? (
+                      <a className="btn btn--primary btn--sm" target="_blank" rel="noreferrer"
+                        href={kakaoRouteUrl(s.trip.dest, s.trip.origin)}>카카오맵 · 하행 (도착→출발)</a>
+                    ) : null}
+                  </div>
 
-                  <div className="subhead">지도에서 거리 확인 → 캡처 첨부</div>
-                  <div className="actions">
-                    <a className="btn btn--sm" target="_blank" rel="noreferrer"
-                      href={kakaoSearchUrl(s.trip.origin)}>카카오맵 · 출발지</a>
-                    <a className="btn btn--sm" target="_blank" rel="noreferrer"
-                      href={kakaoSearchUrl(s.trip.dest)}>카카오맵 · 목적지</a>
-                    <a className="btn btn--sm btn--ghost" target="_blank" rel="noreferrer"
-                      href={naverSearchUrl(s.trip.origin)}>네이버지도 · 출발지</a>
-                    <a className="btn btn--sm btn--ghost" target="_blank" rel="noreferrer"
-                      href={naverSearchUrl(s.trip.dest)}>네이버지도 · 목적지</a>
-                  </div>
-                  <div className="actions">
-                    <a className="btn btn--sm btn--primary" target="_blank" rel="noreferrer"
-                      href={kakaoRouteUrl(s.trip.origin, s.trip.dest)}>카카오맵 자동차 길찾기 · 상행 (출발→도착)</a>
-                    <a className="btn btn--sm btn--primary" target="_blank" rel="noreferrer"
-                      href={kakaoRouteUrl(s.trip.dest, s.trip.origin)}>카카오맵 자동차 길찾기 · 하행 (도착→출발)</a>
-                  </div>
-                  <Note>
-                    지도에서 <strong>길찾기 → 자동차</strong>로 거리를 확인하고 화면을 캡처한 뒤,
-                    위 <strong>편도 거리</strong>에 km를 입력하고 캡처를 첨부하세요.
-                    캡처를 올리면 <strong>거리(km)를 자동으로 읽어 입력</strong>하고, 캡처는 문서의 증빙에 그림으로 들어갑니다.
-                    {' '}왕복이면 둘째 캡처가 하행 거리로 들어갑니다.
-                    {' '}<label style={{ whiteSpace: 'nowrap' }}>
-                      <input type="checkbox" checked={!(s.opt && s.opt.ocrKorean === false)}
-                        onChange={(e) => setOpt('ocrKorean', e.target.checked)} />
-                      {' '}한글까지 인식 (통행료 · 처음 한 번 큰 용량 내려받음)
-                    </label>
-                  </Note>
+                  <div className="subhead">② 결과 화면을 캡처해 올리기 → 거리 자동 입력</div>
                   <div className="drop" data-paste="distance" tabIndex={0}
                     onClick={() => distRef.current && distRef.current.click()}
                     onDragOver={(e) => { e.preventDefault() }}
@@ -1558,9 +1459,90 @@ export default function App() {
                     </div>
                   ) : null}
 
-                  <div className="divider" />
+                  
 
-                  <Seg
+                  <details className="adv">
+                    <summary>거리 직접 수정 · 경유지 · 지도 API (필요할 때만 열기)</summary>
+                    <div className="stack" style={{ marginTop: 12 }}>
+                      <div className="grid">
+                        <Field label="편도(상행) 거리" span={4}
+                          hint={s.car.distSource === 'estimate' ? '추정값 · 확인 후 수정' : null}>
+                          <Decimal value={s.car.distance}
+                            onChange={(v) => up('car', { distance: v, distSource: 'manual' })} unit="km" />
+                        </Field>
+                        {s.trip.roundTrip ? (
+                          <Field label="하행 거리" span={4} hint="비우면 상행과 같은 거리">
+                            <Decimal value={s.car.distBack} onChange={(v) => up('car', { distBack: v })} unit="km" />
+                          </Field>
+                        ) : null}
+                        <div className="field c4">
+                          <label className="label">보조 기능</label>
+                          <div className="inline">
+                            <button type="button" className="btn btn--sm"
+                              onClick={() => resolveDistance(s.trip.origin, s.trip.dest, false)}>지역명으로 추정</button>
+                            {s.trip.roundTrip ? <button type="button" className="btn btn--sm" onClick={autoBack}>하행 자동</button> : null}
+                            <button type="button" className="btn btn--sm" onClick={keepRoute}>이 거리 저장</button>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="subhead">경유지 · 상행 / 하행 거리</div>
+                  <div className="grid">
+                    <Field label="경유지 1 (선택)" span={6} hint="경유가 없으면 비워 두세요.">
+                      <Text value={s.car.via1} onChange={set('car', 'via1')} list="placeBook" placeholder="예) 김천" />
+                    </Field>
+                    <Field label="경유지 2 (선택)" span={6}>
+                      <Text value={s.car.via2} onChange={set('car', 'via2')} list="placeBook" placeholder="예) 대전" />
+                    </Field>
+                  </div>
+                  {vias.length ? (
+                    <div className="stack">
+                      <div className="rowhead" style={{ gridTemplateColumns: '1fr 140px 150px' }}>
+                        <span>상행 구간 (출발 → 경유 → 도착)</span><span>거리</span><span>지도</span>
+                      </div>
+                      <div className="rows">
+                        {viaPts.slice(0, -1).map((pt, i) => (
+                          <div className="row" key={i} style={{ gridTemplateColumns: '1fr 140px 150px' }}>
+                            <span style={{ fontSize: 13 }}>{(pt || '(비어 있음)') + ' → ' + (viaPts[i + 1] || '(비어 있음)')}</span>
+                            <div className="inputgroup">
+                              <input className="input input--num" inputMode="decimal"
+                                value={(s.car.legKm || [])[i] === undefined ? '' : (s.car.legKm || [])[i]}
+                                onChange={(e) => setLegKm(i, e.target.value.replace(/[^0-9.]/g, ''))} />
+                              <span className="inputgroup__unit">km</span>
+                            </div>
+                            <a className="btn btn--sm" target="_blank" rel="noreferrer"
+                              href={kakaoRouteUrl(pt, viaPts[i + 1])}>카카오맵 길찾기</a>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="inline">
+                        <button type="button" className="btn btn--sm" onClick={autoLegs}>구간 거리 자동 채우기</button>
+                        <span className="help">구간 합계가 위 <strong>편도(상행) 거리</strong>로 자동 입력됩니다 · 현재 {num(s.car.distance)}km</span>
+                      </div>
+                    </div>
+                  ) : null}
+                  {s.trip.roundTrip ? (
+                    <div className="grid">
+                      <Field label="하행 거리 (도착 → 출발)" span={4}
+                        hint="비우면 상행과 같은 거리로 계산합니다. 돌아오는 길이 다르면 입력하세요.">
+                        <Decimal value={s.car.distBack} onChange={(v) => up('car', { distBack: v })} unit="km" />
+                      </Field>
+                      <div className="field c4">
+                        <label className="label">하행 자동 · 지도</label>
+                        <div className="inline">
+                          <button type="button" className="btn btn--sm" onClick={autoBack}>하행 자동</button>
+                          <a className="btn btn--sm" target="_blank" rel="noreferrer"
+                            href={kakaoRouteUrl(s.trip.dest, s.trip.origin)}>카카오맵 길찾기</a>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                  <Note>
+                    <strong>경유 시 입력 유의</strong> — 상행은 <strong>출발 → 경유1 · 2 → 도착</strong>, 하행은 <strong>도착 → 출발</strong>로 거리를 확인합니다.
+                    {' '}상행과 하행 거리가 다르면 운임비 산출내역에 <strong>상행 · 하행 두 줄</strong>로 나뉘어 계산됩니다.
+                    {' '}경유지는 신청서 운임 비고에도 적힙니다.
+                  </Note>
+                      <div className="divider" />
+                      <Seg
                     value={s.car.useApi ? 'api' : 'local'}
                     onChange={(v) => up('car', { useApi: v === 'api' })}
                     options={[{ v: 'local', t: '내장 계산 (API 미사용)' }, { v: 'api', t: '지도 API 사용' }]}
@@ -1589,10 +1571,12 @@ export default function App() {
                       </div>
                     </>
                   ) : null}
+
+                    </div>
+                  </details>
                 </div>
               </Card>
               ) : null}
-
               {showCarCards ? (
               <>
               <Card
