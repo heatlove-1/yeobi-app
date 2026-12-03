@@ -1815,7 +1815,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.5.2</span>
+          <span className="brand__ver">v7.5.3</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">

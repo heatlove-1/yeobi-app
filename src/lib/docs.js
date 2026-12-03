@@ -274,15 +274,15 @@ export function docSettlement(s, prep) {
     { t: won(c.gross) + '원', colspan: 5, rowspan: 3, align: AL.center },
     { t: '청구액', head: true, rowspan: 3 },
     { t: '법인카드', head: true, colspan: 2 },
-    { t: c.cardClaim > 0 ? won(c.cardClaim) : '', align: AL.right },
+    { t: c.cardClaim > 0 ? won(c.cardClaim) : '', align: AL.center },
   ])
   rows.push([
     { t: '개 인', head: true, colspan: 2 },
-    { t: won(c.personal), align: AL.right },
+    { t: won(c.personal), align: AL.center },
   ])
   rows.push([
     { t: '합 계', head: true, colspan: 2 },
-    { t: won(c.total), align: AL.right },
+    { t: won(c.total), align: AL.center },
   ])
 
   /* 6. 근거 문구 · 신청인 */

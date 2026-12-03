@@ -200,6 +200,8 @@ async function readPage(worker, canvas, psm) {
   return { text: d.text || '', words: Array.isArray(d.words) ? d.words : [] }
 }
 
+function num0(v) { const n = Number(v); return isFinite(n) ? n : 0 }
+
 function overlap(a, b) {
   const ix = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)
   const iy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)
@@ -470,6 +472,7 @@ export async function recognizeRoute(dataUrl, onProgress, langs, opts) {
     }
 
     let ok = false
+    const tollSpots = []
     for (let ri = 0; ri < regions.length && !ok; ri++) {
       const rg = regions[ri]
       const canvasOf = function (mode) { return zoomCanvas(img, rg.x0, rg.y0, rg.x1, rg.y1, rg.sc, 0, mode) }
@@ -495,7 +498,9 @@ export async function recognizeRoute(dataUrl, onProgress, langs, opts) {
         const pk = await readPage(kor, c1, 11)
         korRead = true
         text += (text ? '\n' : '') + pk.text
-        await take(wordsOf(pk, rg.sc, rg.x0, rg.y0))
+        const wk = wordsOf(pk, rg.sc, rg.x0, rg.y0)
+        wk.forEach(function (w) { if (/통\s*행|행\s*료/.test(w.t) && tollSpots.length < 3) tollSpots.push(w) })
+        await take(wk)
       }
       ok = settle()
       if (ok || rg.light || ri > 0) continue
@@ -509,6 +514,34 @@ export async function recognizeRoute(dataUrl, onProgress, langs, opts) {
     }
     if (!text) text = textEng
     const parsed = parseRouteText(text)
+    /* 통행료는 금액이라 한 번 읽은 값을 그대로 쓰지 않는다.
+       작은 회색 글씨라 "약 3,400원" 의 '약' 을 숫자로 읽어 "43,400" · "33,400" 이 되는 일이 있다.
+       → '통행료' 줄만 확대해 한 줄로 두 번(배율을 달리해) 다시 읽고, 처음 읽은 값까지 세 번이 모두 같을 때만 알려 준다.
+         하나라도 다르면 알려 주지 않는다(틀린 금액을 권하는 것보다 권하지 않는 편이 낫다). */
+    if (parsed.tolls.length) {
+      const checked = []
+      if (kor) {
+        for (let ti = 0; ti < tollSpots.length; ti++) {
+          const sp = tollSpots[ti]
+          const h = Math.max(8, sp.y1 - sp.y0)
+          const box = [sp.x0 - 0.5 * h, sp.y0 - 0.45 * h, Math.min(W, sp.x1 + 13 * h), sp.y1 + 0.45 * h]
+          const sc0 = clamp(30 / h, 1.6, 4)
+          const readToll = async function (sc) {
+            const pg = await readPage(kor, zoomCanvas(img, box[0], box[1], box[2], box[3], sc, 14, 'mild'), 7)
+            const t = parseRouteText(pg.text).tolls
+            return t.length ? t[0] : 0
+          }
+          const a = await readToll(sc0)
+          const b = a ? await readToll(sc0 * 1.5) : 0
+          if (a && a === b && parsed.tolls.indexOf(a) >= 0 && checked.indexOf(a) < 0) checked.push(a)
+        }
+      }
+      parsed.tolls = checked
+    }
+    /* 거리에 비해 터무니없이 큰 금액은 잘못 읽은 것으로 본다 (통행료는 km당 200원을 넘기 어렵다) */
+    const tollsFor = function (km) {
+      return parsed.tolls.filter(function (v) { return v <= Math.max(5000, num0(km) * 200) })
+    }
     const usedLangs = kor ? langs : 'eng'
     if (!ok && !(opts && opts.noFuelCheck) && looksLikeFuelText(text + '\n' + textEng)) {
       return { kms: [], refined: false, why: 'fuel', fuelLike: true, tolls: [], text: text + '\n' + textEng, langs: usedLangs }
@@ -518,17 +551,17 @@ export async function recognizeRoute(dataUrl, onProgress, langs, opts) {
     clean.forEach(function (f) { if (values.indexOf(f.v) < 0) values.push(f.v) })
     if (ok) {
       const rest = values.filter(function (v) { return v !== pick.best })
-      return { kms: [pick.best].concat(rest).slice(0, 6), refined: true, why: 'ok', tolls: parsed.tolls, text: text, langs: usedLangs }
+      return { kms: [pick.best].concat(rest).slice(0, 6), refined: true, why: 'ok', tolls: tollsFor(pick.best), text: text, langs: usedLangs }
     }
     if (values.length) {
       /* 값은 읽었지만 자동 입력할 만큼 확실하지 않음 : 큰 값부터 후보로 */
       const anySure = clean.some(function (f) { return f.sure })
       const why = !anySure ? 'unsure' : (pick.best !== null ? 'nocheck' : pick.why)
-      return { kms: values.slice().sort(function (a, b) { return b - a }).slice(0, 6), refined: false, why: why, tolls: parsed.tolls, text: text, langs: usedLangs }
+      return { kms: values.slice().sort(function (a, b) { return b - a }).slice(0, 6), refined: false, why: why, tolls: [], text: text, langs: usedLangs }
     }
     const pe2 = parseRouteText(textEng)
     const loose = pe2.kms.concat(parsed.kms.filter(function (v) { return pe2.kms.indexOf(v) < 0 })).slice(0, 6)
-    return { kms: loose, refined: false, why: loose.length ? 'unsure' : 'none', tolls: parsed.tolls, text: text, langs: usedLangs }
+    return { kms: loose, refined: false, why: loose.length ? 'unsure' : 'none', tolls: [], text: text, langs: usedLangs }
   } finally {
     await closeWorker(eng)
     await closeWorker(kor || (await korPromise))

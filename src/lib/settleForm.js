@@ -332,9 +332,11 @@ export function buildSettleParts(s, m) {
 
   /* 합계 · 여비지급액 · 청구액 · 근거 문구 (행 번호만 밀린다) */
   rows += shiftRow(fillRow(S_ROWS[11], { 7: m.transport }), shift)
-  rows += shiftRow(fillRow(S_ROWS[12], { 2: m.gross, 10: m.card || '' }), shift)
-  rows += shiftRow(fillRow(S_ROWS[13], { 10: m.personal }), shift)
-  rows += shiftRow(fillRow(S_ROWS[14], { 10: m.total }), shift)
+  /* 청구액(법인카드 · 개인 · 합계) 금액 칸 : 양식 원본은 오른쪽 정렬(문단 모양 43)이지만 다른 금액 칸처럼 가운데(39)로 맞춘다 */
+  const centered = function (row) { return row.replace(/paraPrIDRef="43"/g, 'paraPrIDRef="39"') }
+  rows += shiftRow(fillRow(centered(S_ROWS[12]), { 2: m.gross, 10: m.card || '' }), shift)
+  rows += shiftRow(fillRow(centered(S_ROWS[13]), { 10: m.personal }), shift)
+  rows += shiftRow(fillRow(centered(S_ROWS[14]), { 10: m.total }), shift)
   let foot = S_ROWS[15]
     .replace('{{DATE}}', esc(m.dateLong || ''))
     .replace('{{RANK}}', esc(m.rank || ''))
