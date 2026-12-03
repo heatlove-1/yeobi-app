@@ -181,6 +181,9 @@ export const RATE_DEFAULTS = {
     '경유': { v: 1817.68, src: 'verified' },
     '휘발유': { v: 1650, src: 'ref' },
     'LPG': { v: 1050, src: 'ref' },
+    /* 전기·수소는 충전 단가를 직접 입력 (전기 원/kWh · 수소 원/kg) */
+    '전기': { v: 0, src: 'ref' },
+    '수소': { v: 0, src: 'ref' },
   },
   car: {
     '승용차(경유)': { fuel: '경유', eff: 12.52, src: 'verified' },
@@ -189,6 +192,8 @@ export const RATE_DEFAULTS = {
     'SUV(휘발유)': { fuel: '휘발유', eff: 9.8, src: 'ref' },
     '승합차(경유)': { fuel: '경유', eff: 8.5, src: 'ref' },
     'LPG 승용차': { fuel: 'LPG', eff: 9.0, src: 'ref' },
+    '전기차': { fuel: '전기', eff: 5.0, src: 'ref' },
+    '수소차': { fuel: '수소', eff: 95, src: 'ref' },
   },
   unitRate: 350,
   daily: 25000,
@@ -200,9 +205,13 @@ export const CAR_TYPES = Object.keys(RATE_DEFAULTS.car)
 export const FUEL_TYPES = Object.keys(RATE_DEFAULTS.fuel)
 export const LODGE_AREAS = Object.keys(RATE_DEFAULTS.lodge)
 
+function ratesStore() {
+  try { return localStorage.getItem('yeobi.v1.shared') === '1' ? sessionStorage : localStorage } catch (e) { return localStorage }
+}
+
 function readRates() {
   try {
-    const raw = localStorage.getItem(KEY_RATES)
+    const raw = ratesStore().getItem(KEY_RATES)
     if (!raw) return null
     return JSON.parse(raw)
   } catch (e) { return null }
@@ -233,11 +242,11 @@ export function loadRates() {
 }
 
 export function saveRates(r) {
-  try { localStorage.setItem(KEY_RATES, JSON.stringify(r)); return true } catch (e) { return false }
+  try { ratesStore().setItem(KEY_RATES, JSON.stringify(r)); return true } catch (e) { return false }
 }
 
 export function resetRates() {
-  try { localStorage.removeItem(KEY_RATES) } catch (e) {}
+  try { ratesStore().removeItem(KEY_RATES) } catch (e) {}
   return JSON.parse(JSON.stringify(RATE_DEFAULTS))
 }
 
@@ -282,6 +291,23 @@ export function autoDays(startAt, endAt) {
    ============================================================ */
 
 export const OPINET_URL = 'https://www.opinet.co.kr/'
+export const EV_PRICE_URL = 'https://ev.or.kr/'
+export const H2_PRICE_URL = 'https://www.hynet.co.kr/'
+export const HIPASS_URL = 'https://www.hipass.co.kr/'
+export const EX_URL = 'https://www.ex.co.kr/'
+
+/* 연료별 단위 : 전기 kWh · 수소 kg · 그 외 L */
+export function fuelUnits(fuelType) {
+  if (fuelType === '전기') return { price: '원/kWh', eff: 'km/kWh', name: '충전단가' }
+  if (fuelType === '수소') return { price: '원/kg', eff: 'km/kg', name: '수소단가' }
+  return { price: '원/L', eff: 'km/L', name: '유가' }
+}
+
+/* 카카오맵 자동차 길찾기 (출발 · 도착 이름으로 연다) */
+export function kakaoRouteUrl(from, to) {
+  return 'https://map.kakao.com/?sName=' + encodeURIComponent(String(from || '').trim()) +
+    '&eName=' + encodeURIComponent(String(to || '').trim())
+}
 
 export function kakaoSearchUrl(text) {
   return 'https://map.kakao.com/?q=' + encodeURIComponent(String(text || '').trim())

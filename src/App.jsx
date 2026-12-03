@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import {
-  DEFAULTS, loadState, saveState, clearState, compute, won, num, today,
+  DEFAULTS, loadState, saveState, clearState, compute, fuelLegs, won, num, today,
   loadRoutes, saveRoute, lookupRoute, deleteRoute,
   loadPeople, savePerson, loadPrefs, savePrefs,
+  isSharedMode, setSharedMode, wipeAllData,
   fetchDistanceKakao, fileSize,
   TRANSPORTS, transportMeta, transportKind,
   RATIOS, dateOnly,
@@ -13,8 +14,11 @@ import {
   loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, autoDays,
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
   kakaoSearchUrl, naverSearchUrl, OPINET_URL, compressImage,
+  fuelUnits, kakaoRouteUrl, EV_PRICE_URL, H2_PRICE_URL, HIPASS_URL, EX_URL,
 } from './lib/auto.js'
 import { neisReport } from './lib/neis.js'
+import { checkState, checkSummary } from './lib/check.js'
+import { summarizeForReport, readTextFromFile, SUM_LEVELS, toGaejosik } from './lib/summarize.js'
 
 /* ============================================================
    small primitives
@@ -302,9 +306,46 @@ function Fares({ items, meta, onAdd, onSet, onDel, onAuto }) {
   )
 }
 
+/* 영수증 첨부 칸 : 클릭 후 Ctrl+V · 끌어다 놓기 · 파일 선택. receipts 중 tag 가 맞는 것만 보여 준다 */
+function CaptureZone({ zone, title, sub, receipts, onFiles, onDel }) {
+  const ref = useRef(null)
+  return (
+    <>
+      <div className="drop" data-paste={zone} tabIndex={0}
+        onClick={() => ref.current && ref.current.click()}
+        onDragOver={(e) => { e.preventDefault() }}
+        onDrop={(e) => { e.preventDefault(); onFiles(e.dataTransfer.files) }}>
+        <span className="drop__t">{title}</span>
+        <span className="drop__s">{sub}</span>
+      </div>
+      <input ref={ref} type="file" multiple accept="image/*,.pdf" className="sr-only"
+        onChange={(e) => { onFiles(e.target.files); e.target.value = '' }} />
+      {(receipts || []).some((r) => r.tag === zone) ? (
+        <div className="thumbs">
+          {receipts.map((r, i) => r.tag === zone ? (
+            <div className="thumb" key={i}>
+              <div className="thumb__img">
+                {String(r.type || '').indexOf('image') === 0
+                  ? <img src={r.data} alt={r.name} />
+                  : <span className="thumb__file">PDF</span>}
+              </div>
+              <div className="thumb__meta">
+                <span className="thumb__name" title={r.name}>{r.name}</span>
+                <span className="thumb__size">{fileSize(r.size)}</span>
+              </div>
+              <button type="button" className="btn btn--sm btn--ghost" onClick={() => onDel(i)}>삭제</button>
+            </div>
+          ) : null)}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function distLabel(src) {
   if (src === 'saved') return '저장된 확정 거리'
   if (src === 'api') return '지도 API 조회'
+  if (src === 'ocr') return '캡처 자동 인식'
   if (src === 'estimate') return '좌표표 자동 추정'
   return '직접 입력'
 }
@@ -340,6 +381,8 @@ export default function App() {
   const jsonRef = useRef(null)
 
   const c = useMemo(() => compute(s), [s])
+  const checks = useMemo(() => checkState(s, c), [s, c])
+  const chk = useMemo(() => checkSummary(checks), [checks])
 
   /* 증빙 중 HWPX 본문에 그림으로 넣을 수 있는 것 집계 */
   const embedOn = !(s.opt && s.opt.embedReceipts === false)
@@ -378,10 +421,26 @@ export default function App() {
 
   const set = useCallback((group, key) => (v) => up(group, { [key]: v }), [up])
 
+  /* 출발 일시를 고르면 도착 일시가 비었거나 더 앞서 있을 때 같은 날 18:00 으로 맞춘다 */
+  const setStartAt = useCallback((v) => {
+    setS((pv) => {
+      const trip = Object.assign({}, pv.trip, { startAt: v })
+      if (String(v).length >= 16) {
+        const d = String(v).slice(0, 10)
+        if (!pv.trip.endAt || String(pv.trip.endAt) < String(v)) {
+          const eve = d + 'T18:00'
+          trip.endAt = eve < v ? v : eve
+        }
+      }
+      return Object.assign({}, pv, { trip: trip })
+    })
+  }, [])
+
   /* ---------- 거리 자동 입력 ----------
      우선순위 : 저장된 확정 거리 → 지역 좌표표 추정 → 직접 입력 */
 
-  const lastPair = useRef('')
+  /* 불러온 입력의 출발지 · 목적지는 이미 처리된 것으로 보아, 새로고침할 때 직접 고친 거리가 덮어써지지 않게 한다 */
+  const lastPair = useRef(String(s.trip.origin || '').trim() + '\u2192' + String(s.trip.dest || '').trim())
 
   const resolveDistance = useCallback((origin, dest, silent) => {
     const a = String(origin || '').trim()
@@ -410,11 +469,113 @@ export default function App() {
     const a = String(s.trip.origin || '').trim()
     const b = String(s.trip.dest || '').trim()
     if (!a || !b) return
+    if (String(s.car.via1 || '').trim() || String(s.car.via2 || '').trim()) return
     const key = a + '\u2192' + b
     if (lastPair.current === key) return
-    lastPair.current = key
-    resolveDistance(a, b, false)
-  }, [s.trip.origin, s.trip.dest, resolveDistance])
+    /* 글자를 치는 동안에는 기다렸다가, 입력이 멈추면 한 번만 산출 */
+    const t = setTimeout(() => {
+      lastPair.current = key
+      resolveDistance(a, b, false)
+    }, 800)
+    return () => clearTimeout(t)
+  }, [s.trip.origin, s.trip.dest, s.car.via1, s.car.via2, resolveDistance])
+
+  /* ---------- 지도 캡처 → 거리 자동 인식 (OCR) ----------
+     캡처를 올리면 "47.1km" 같은 값을 읽어 상행 거리에 바로 넣는다.
+     둘째 캡처(왕복)는 하행으로, 경유지가 있으면 비어 있는 구간에 넣는다. 아래 버튼으로 옮길 수 있다. */
+  const [ocr, setOcr] = useState(null)
+
+  function applyKm(km, target) {
+    setS((pv) => {
+      const car = Object.assign({}, pv.car)
+      const viaList = [pv.car.via1, pv.car.via2].filter((v) => String(v || '').trim())
+      let t = target
+      if (t === 'auto') {
+        if (viaList.length) t = 'leg'
+        else if (pv.trip.roundTrip && num(car.distance) > 0 && car.distSource === 'ocr' && !(num(car.distBack) > 0)) t = 'back'
+        else t = 'up'
+      }
+      if (t === 'leg') {
+        const list = (car.legKm || ['', '', '']).slice()
+        const idx = list.slice(0, viaList.length + 1).findIndex((v) => !(num(v) > 0))
+        list[idx < 0 ? 0 : idx] = km
+        car.legKm = list
+        car.distSource = 'ocr'
+      } else if (t === 'back') {
+        car.distBack = km
+      } else {
+        car.distance = km
+        car.distSource = 'ocr'
+      }
+      return Object.assign({}, pv, { car: car })
+    })
+    return target
+  }
+
+  async function runOcr(dataUrl, name) {
+    setOcr({ busy: true, progress: 0, name: name })
+    try {
+      const mod = await import('./lib/ocr.js')
+      const text = await mod.recognizeImage(dataUrl, (p) => setOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng')
+      const r = mod.parseRouteText(text)
+      if (!r.kms.length) {
+        setOcr({ busy: false, name: name, kms: [], tolls: r.tolls, error: '캡처에서 거리(km)를 찾지 못했습니다. 길찾기 결과의 거리 숫자가 보이게 다시 캡처하거나 직접 입력하세요.' })
+        toast('거리를 읽지 못했습니다. 직접 입력하세요.', 'err')
+        return
+      }
+      applyKm(r.kms[0], 'auto')
+      setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls })
+      toast('캡처에서 ' + r.kms[0] + 'km 를 인식해 거리에 넣었습니다. 화면과 같은지 확인하세요.')
+    } catch (e) {
+      setOcr({ busy: false, name: name, kms: [], error: '자동 인식을 쓸 수 없습니다(인터넷 연결 또는 인식 엔진 로드 실패). 거리를 직접 입력하세요.' })
+      toast('자동 인식에 실패했습니다. 거리를 직접 입력하세요.', 'err')
+    }
+  }
+
+  /* ---------- 경유지 · 상행/하행 ----------
+     상행 = 출발 → 경유1 → 경유2 → 도착 (구간별 거리를 더함), 하행 = 도착 → 출발 (비우면 상행과 같음) */
+  const vias = [s.car.via1, s.car.via2].map((v) => String(v || '').trim()).filter(Boolean)
+  const viaPts = [String(s.trip.origin || '').trim()].concat(vias, [String(s.trip.dest || '').trim()])
+  const legKmKey = viaPts.join('|') + '#' + (s.car.legKm || []).slice(0, viaPts.length - 1).join(',')
+  useEffect(() => {
+    if (!vias.length) return
+    const sum = (s.car.legKm || []).slice(0, viaPts.length - 1).reduce((a, v) => a + num(v), 0)
+    const rounded = Math.round(sum * 10) / 10
+    if (rounded > 0 && rounded !== num(s.car.distance)) up('car', { distance: rounded, distSource: 'manual' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [legKmKey])
+
+  function setLegKm(i, v) {
+    setS((pv) => {
+      const list = (pv.car.legKm || ['', '', '']).slice()
+      list[i] = v
+      return Object.assign({}, pv, { car: Object.assign({}, pv.car, { legKm: list }) })
+    })
+  }
+  /* 구간 거리를 저장값 → 좌표표 추정 순으로 채운다 (이미 입력한 칸은 건드리지 않음) */
+  function autoLegs() {
+    const list = (s.car.legKm || ['', '', '']).slice()
+    let filled = 0
+    for (let i = 0; i < viaPts.length - 1; i++) {
+      if (num(list[i]) > 0 || !viaPts[i] || !viaPts[i + 1]) continue
+      const saved = lookupRoute(viaPts[i], viaPts[i + 1])
+      if (saved) { list[i] = saved; filled++; continue }
+      const est = estimateDistance(viaPts[i], viaPts[i + 1])
+      if (est && est.km > 0) { list[i] = est.km; filled++ }
+    }
+    up('car', { legKm: list })
+    toast(filled ? filled + '개 구간 거리를 채웠습니다. 추정값은 지도로 확인하세요.' : '자동으로 채울 구간이 없습니다. 지도에서 확인해 입력하세요.', filled ? 'ok' : 'err')
+  }
+  function autoBack() {
+    const a = String(s.trip.dest || '').trim()
+    const b = String(s.trip.origin || '').trim()
+    const saved = lookupRoute(a, b)
+    const est = saved ? null : estimateDistance(a, b)
+    const km = saved || (est && est.km)
+    if (!km) { toast('하행 거리를 자동으로 찾지 못했습니다. 직접 입력하세요.', 'err'); return }
+    up('car', { distBack: km })
+    toast('하행 ' + km + 'km 를 채웠습니다.' + (saved ? '' : ' (추정값)'))
+  }
 
   async function apiDistance() {
     if (!s.car.apiKey) { toast('API 키를 입력하세요.', 'err'); return }
@@ -452,7 +613,7 @@ export default function App() {
       carType: pre.carType, fuelType: pre.fuelType,
       fuelPrice: pre.fuelPrice, efficiency: pre.efficiency, baseDate: pre.baseDate,
     })
-    toast(carType + ' 기준단가 적용 · ' + pre.fuelType + ' ' + pre.fuelPrice + '원/L, 연비 ' + pre.efficiency + 'km/L')
+    toast(carType + ' 기준단가 적용 · ' + pre.fuelType + ' ' + (pre.fuelPrice > 0 ? pre.fuelPrice + fuelUnits(pre.fuelType).price : '단가 직접 입력') + ', 연비 ' + pre.efficiency + fuelUnits(pre.fuelType).eff)
   }
 
   function patchRates(patch) {
@@ -678,16 +839,33 @@ export default function App() {
     const arr = Array.prototype.slice.call(files || [])
     for (let i = 0; i < arr.length; i++) {
       const f = arr[i]
-      if (String(f.type).indexOf('image') !== 0) { toast('이미지 파일만 첨부할 수 있습니다.', 'err'); continue }
+      const isDoc = (kind === 'toll' || kind === 'ticket')
+      /* 통행료 · 승차권 영수증은 PDF 도 받는다 (본문에는 못 넣고 ZIP 증빙자료 폴더에 담김) */
+      if (isDoc && f.type === 'application/pdf') {
+        if (f.size > 6 * 1024 * 1024) { toast(f.name + ' : 6MB 초과 파일은 제외했습니다.', 'err'); continue }
+        const data = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(f) })
+        setS((p) => Object.assign({}, p, {
+          receipts: (p.receipts || []).concat([{ name: (kind === 'toll' ? '통행료영수증_' : '승차권_') + f.name, size: f.size, type: f.type, data: data, tag: kind }]),
+        }))
+        toast((kind === 'toll' ? '통행료' : '승차권') + ' 영수증(PDF)을 추가했습니다. 파일로 별첨됩니다.')
+        continue
+      }
+      if (String(f.type).indexOf('image') !== 0) { toast(isDoc ? '이미지 또는 PDF 파일만 첨부할 수 있습니다.' : '이미지 파일만 첨부할 수 있습니다.', 'err'); continue }
       try {
         const r = await compressImage(f, 1600, 0.82)
         const clean = (v, d) => String(v || d).replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 20) || d
-        const label = (kind === 'fuel' ? '유가확인_' + (s.car.baseDate || today()) : '거리확인_' + clean(s.trip.origin, '출발') + '→' + clean(s.trip.dest, '도착')) +
-          '_' + Date.now().toString().slice(-5) + (i ? '_' + (i + 1) : '') + '.jpg'
+        const head = kind === 'fuel' ? '유가확인_' + (s.car.baseDate || today())
+          : kind === 'toll' ? '통행료영수증_' + (s.trip.startAt ? dateOnly(s.trip.startAt) : today())
+          : kind === 'ticket' ? '승차권영수증_' + (s.trip.startAt ? dateOnly(s.trip.startAt) : today())
+          : '거리확인_' + clean(s.trip.origin, '출발') + '→' + clean(s.trip.dest, '도착')
+        const label = head + '_' + Date.now().toString().slice(-5) + (i ? '_' + (i + 1) : '') + '.jpg'
         setS((p) => Object.assign({}, p, {
           receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: kind }]),
         }))
-        toast((kind === 'fuel' ? '유가' : '거리') + ' 확인 캡처를 추가했습니다. 운임비 산출내역 양식의 해당 칸에 들어갑니다.')
+        if (kind === 'distance') runOcr(r.data, label)
+        toast(isDoc
+          ? (kind === 'toll' ? '통행료' : '승차권') + ' 영수증을 추가했습니다. 문서 끝 증빙자료에 그림으로 들어갑니다.'
+          : (kind === 'fuel' ? '유가' : '거리') + ' 확인 캡처를 추가했습니다. 운임비 산출내역 양식의 해당 칸에 들어갑니다.')
       } catch (e) { toast(f.name + ' : 이미지를 읽지 못했습니다.', 'err') }
     }
   }
@@ -696,7 +874,10 @@ export default function App() {
      텍스트 붙여넣기는 건드리지 않는다. */
   const pasteRef = useRef(null)
   pasteRef.current = (files, zone) => {
+    if (step === 2 && (zone === 'toll' || zone === 'ticket')) { addCapture(zone, files); return true }
     if (step === 2 && showCarCards && zone === 'fuel') { addCapture('fuel', files); return true }
+    /* 영역을 지정하지 않은 붙여넣기 : 대중교통만 쓰면 승차권, 차량이면 거리 캡처 */
+    if (step === 2 && !showCarCards && showFareCard) { addCapture('ticket', files); return true }
     if (step === 2 && showDistance) { addCapture('distance', files); return true }
     if (step === 4) {
       const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
@@ -725,6 +906,69 @@ export default function App() {
     return () => window.removeEventListener('paste', onPaste)
   }, [])
 
+  /* ---------- 출장보고서 자동 요약 ----------
+     관련 내용(refs)을 붙여넣으면 핵심만 골라 '주요 내용'에 개조식으로 넣는다. (외부 전송 없음)
+     주요 내용을 직접 고치면(mainAuto=false) 자동 덮어쓰기를 멈춘다. */
+  const [sumInfo, setSumInfo] = useState(null)
+  const sumKey = useRef(null)
+  const sumFileRef = useRef(null)
+
+  function runSummary(text, force) {
+    const rp = s.report
+    const r = summarizeForReport(text, { level: rp.sumLevel, gaejosik: rp.gaejosik !== false })
+    if (!r.main) return null
+    setS((pv) => {
+      const report = Object.assign({}, pv.report, { refs: text, main: r.main, mainAuto: true })
+      if (force || !String(pv.report.result || '').trim() || pv.report.sideAuto) {
+        if (r.result || force) report.result = r.result
+        if (r.followup || force) report.followup = r.followup
+        report.sideAuto = true
+      }
+      if (!String(pv.report.attendees || '').trim() && r.meta.who) report.attendees = r.meta.who
+      const trip = Object.assign({}, pv.trip)
+      if (!String(trip.purpose || '').trim() && r.meta.purpose) trip.purpose = toGaejosik(r.meta.purpose)
+      if (!String(trip.title || '').trim() && r.meta.title) trip.title = r.meta.title
+      return Object.assign({}, pv, { report: report, trip: trip })
+    })
+    setSumInfo({ stats: r.stats, meta: r.meta })
+    return r
+  }
+
+  function applySummary(force) {
+    const text = String(s.report.refs || '')
+    if (!text.trim()) { toast('관련 내용을 먼저 붙여넣거나 파일을 불러오세요.', 'err'); return }
+    const r = runSummary(text, force)
+    if (!r) { toast('요약할 문장을 찾지 못했습니다. 내용을 조금 더 붙여넣어 보세요.', 'err'); return }
+    toast('핵심 ' + r.stats.picked + '건(전체 ' + r.stats.candidates + '문장 중)을 주요 내용에 넣었습니다. 읽어 보고 다듬으세요.')
+  }
+
+  async function loadSumFile(file) {
+    if (!file) return
+    try {
+      const text = await readTextFromFile(file)
+      if (!String(text).trim()) { toast('파일에서 글자를 찾지 못했습니다.', 'err'); return }
+      const cur = String(s.report.refs || '').trim()
+      const merged = cur ? cur + '\n\n' + text : text
+      setS((pv) => Object.assign({}, pv, { report: Object.assign({}, pv.report, { refs: merged }) }))
+      toast(file.name + ' 내용을 불러왔습니다.')
+    } catch (e) { toast(e.message || '파일을 읽지 못했습니다.', 'err') }
+  }
+
+  useEffect(() => {
+    const rp = s.report
+    if (!rp.autoSum) return
+    const refs = String(rp.refs || '')
+    if (!refs.trim()) return
+    /* 직접 쓴(또는 고친) 주요 내용은 지키고, 자동으로 넣은 내용일 때만 다시 요약 */
+    if (String(rp.main || '').trim() && !rp.mainAuto) return
+    const key = refs + '|' + rp.sumLevel + '|' + (rp.gaejosik !== false)
+    if (sumKey.current === key) return
+    if (sumKey.current === null && String(rp.main || '').trim()) { sumKey.current = key; return }
+    const t = setTimeout(() => { sumKey.current = key; runSummary(refs, false) }, 700)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.report.refs, s.report.autoSum, s.report.sumLevel, s.report.gaejosik, s.report.mainAuto, s.report.main])
+
   async function doCopy(text, what) {
     const ok = await copyText(text)
     toast(ok ? (what || '내용') + ' 복사 완료 — 나이스에 붙여넣기(Ctrl+V) 하세요.' : '복사하지 못했습니다. 직접 선택해서 복사하세요.', ok ? 'ok' : 'err')
@@ -737,7 +981,7 @@ export default function App() {
     const fuel = Object.assign({}, rates.fuel)
     fuel[t] = { v: num(s.car.fuelPrice), src: 'user' }
     patchRates({ fuel: fuel, baseDate: s.car.baseDate || today() })
-    toast(t + ' ' + won(s.car.fuelPrice) + '원/L 을 기준단가표에 저장했습니다.')
+    toast(t + ' ' + won(s.car.fuelPrice) + fuelUnits(t).price + ' 을 기준단가표에 저장했습니다.')
   }
 
   function setOpt(key, v) {
@@ -757,17 +1001,68 @@ export default function App() {
     fr.onload = () => {
       try {
         const j = JSON.parse(fr.result)
-        if (j.state) setS(Object.assign({}, loadState(), j.state))
+        /* 백업 저장 파일({state,…})과 ZIP 안의 정산데이터.json(상태 그대로) 둘 다 받는다 */
+        const st = j.state || (j.basic && j.trip ? j : null)
+        if (!st) throw new Error('not backup')
+        const base = loadState()
+        const merged = Object.assign({}, base, st)
+        ;['basic', 'trip', 'car', 'fare', 'allow', 'report', 'opt'].forEach((k) => {
+          if (st[k] && typeof st[k] === 'object') merged[k] = Object.assign({}, JSON.parse(JSON.stringify(DEFAULTS))[k], st[k])
+        })
+        const lost = (merged.receipts || []).filter((r) => !r || !r.data).length
+        merged.receipts = (merged.receipts || []).filter((r) => r && r.data)
+        setS(merged)
+        if (lost) toast('증빙 파일 ' + lost + '건은 정산데이터.json 에 내용이 없어 복원되지 않았습니다. 다시 첨부하세요.', 'err')
         if (j.routes) { localStorage.setItem('yeobi.v3.routes', JSON.stringify(j.routes)); setRoutes(j.routes) }
         if (j.people) { localStorage.setItem('yeobi.v3.people', JSON.stringify(j.people)); setPeople(j.people) }
-        toast('백업을 복원했습니다.')
+        if (!lost) toast('백업을 복원했습니다.')
       } catch (e) { toast('복원 실패: 올바른 백업 파일이 아닙니다.', 'err') }
     }
     fr.readAsText(file)
   }
+  const [shared] = useState(() => isSharedMode())
+
+  /* 공용 PC 모드 : 입력 내용을 탭을 닫을 때 지운다. 켤 때 기존 저장분을 지운다. */
+  function toggleShared() {
+    if (!shared) {
+      if (!window.confirm('공용 PC 모드를 켭니다.\n\n· 입력 내용은 이 탭(창)을 닫으면 사라집니다.\n· 지금 이 브라우저에 저장된 입력 · 경로 · 인물 · 단가는 삭제됩니다.\n\n계속할까요?')) return
+      wipeAllData()
+      setSharedMode(true)
+    } else {
+      if (!window.confirm('공용 PC 모드를 끕니다.\n이후 입력 내용이 이 브라우저에 계속 저장됩니다.\n\n계속할까요?')) return
+      wipeAllData()
+      setSharedMode(false)
+    }
+    window.location.reload()
+  }
+
+  /* 이 브라우저에 남은 모든 입력 삭제 (다른 사람이 쓴 PC 를 넘겨받거나 반납할 때) */
+  function wipeEverything() {
+    if (!window.confirm('이 브라우저에 저장된 모든 입력 내용(정산 내용 · 영수증 · 경로 · 인물 · 단가)을 삭제합니다.\n되돌릴 수 없습니다. 계속할까요?')) return
+    wipeAllData()
+    window.location.reload()
+  }
+
+  /* 새 출장 : 내 정보(소속 · 성명 · 직급)와 자주 쓰는 설정(출발지 · 차종 · 교통수단)은 남기고 이번 출장 내용만 비운다 */
+  function newTrip() {
+    if (!window.confirm('이번 출장 내용(일정 · 운임 · 증빙 · 보고서)을 비우고 새로 시작합니다.\n소속 · 성명 · 직급, 출발지, 차종 · 유가 설정은 그대로 둡니다.\n\n계속할까요?')) return
+    const fresh = JSON.parse(JSON.stringify(DEFAULTS))
+    fresh.basic = Object.assign({}, s.basic, { applyDate: today() })
+    ;['origin', 'transport', 'area', 'roundTrip'].forEach((k) => { fresh.trip[k] = s.trip[k] })
+    ;['useApi', 'apiProvider', 'apiKey', 'carType', 'fuelType', 'fuelPrice', 'efficiency', 'baseDate', 'mode', 'unitRate', 'driver']
+      .forEach((k) => { fresh.car[k] = s.car[k] })
+    fresh.opt = Object.assign({}, s.opt)
+    ;['autoSum', 'sumLevel', 'gaejosik'].forEach((k) => { fresh.report[k] = s.report[k] })
+    lastPair.current = ''
+    setS(fresh)
+    setStep(1)
+    toast('새 출장을 시작합니다. 출장 정보부터 입력하세요.')
+  }
+
   function resetAll() {
-    if (!window.confirm('입력한 정산 내용을 모두 지웁니다. 계속할까요?\n(저장된 경로 거리와 인물 목록은 유지됩니다)')) return
+    if (!window.confirm('입력한 정산 내용을 모두 지웁니다. (소속 · 성명 등 기본정보도 지워집니다)\n계속할까요?\n(저장된 경로 거리와 인물 목록은 유지됩니다)')) return
     clearState()
+    lastPair.current = ''
     setS(JSON.parse(JSON.stringify(DEFAULTS)))
     setStep(0)
     toast('초기화했습니다.')
@@ -776,6 +1071,13 @@ export default function App() {
   /* ---------- output ---------- */
 
   async function out(kind) {
+    if (chk.err > 0 && kind !== 'print') {
+      const lines = checks.filter((x) => x.level === 'err').slice(0, 6).map((x) => '· ' + x.msg).join('\n')
+      if (!window.confirm('빠진 항목이 ' + chk.err + '건 있습니다.\n\n' + lines + '\n\n그래도 문서를 만들까요? ("취소"를 누르면 점검 화면으로 이동합니다)')) {
+        setStep(6)
+        return
+      }
+    }
     setBusy(kind)
     try {
       if (kind === 'bundle') {
@@ -824,7 +1126,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.0</span>
+          <span className="brand__ver">v7.1</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -863,7 +1165,12 @@ export default function App() {
           <div className="rail__foot">
             <button className="btn btn--sm btn--block" onClick={backup}>백업 저장</button>
             <button className="btn btn--sm btn--block" onClick={() => jsonRef.current.click()}>백업 복원</button>
-            <button className="btn btn--sm btn--block btn--danger" onClick={resetAll}>입력 초기화</button>
+            <button className="btn btn--sm btn--block btn--ghost" onClick={toggleShared}>
+              공용 PC 모드 : {shared ? '켜짐 (탭 닫으면 삭제)' : '꺼짐'}
+            </button>
+            <button className="btn btn--sm btn--block btn--ghost" onClick={wipeEverything}>이 브라우저의 입력 모두 삭제</button>
+            <button className="btn btn--sm btn--block" onClick={newTrip}>새 출장 시작 (내 정보 유지)</button>
+            <button className="btn btn--sm btn--block btn--danger" onClick={resetAll}>전체 입력 초기화</button>
             <input ref={jsonRef} type="file" accept=".json" className="sr-only"
               onChange={(e) => { if (e.target.files[0]) restore(e.target.files[0]); e.target.value = '' }} />
           </div>
@@ -885,10 +1192,10 @@ export default function App() {
               <Card title="출장자 정보" sub="정산 신청인">
                 <div className="grid">
                   <Field label="소 속" span={6} required hint="과 · 부 단위">
-                    <Text value={s.basic.org} onChange={set('basic', 'org')} placeholder="예) 인성체육급식과" />
+                    <Text value={s.basic.org} onChange={set('basic', 'org')} placeholder="예) ○○과" />
                   </Field>
                   <Field label="팀 명" span={6} hint="별지 제3호서식의 '팀 명' 칸">
-                    <Text value={s.basic.dept} onChange={set('basic', 'dept')} placeholder="예) 학교체육팀" />
+                    <Text value={s.basic.dept} onChange={set('basic', 'dept')} placeholder="예) ○○팀" />
                   </Field>
                   <Field label="직급 · 직위" span={4}>
                     <Text value={s.basic.rank} onChange={set('basic', 'rank')} placeholder="직급" list="ranks" />
@@ -964,13 +1271,13 @@ export default function App() {
           {step === 1 ? (
             <Card title="출장 정보" sub="보고서 · 정산서 공통">
               <div className="grid">
-                <Field label="출장명" span={12}>
+                <Field label="출장명" span={12} hint="내려받는 파일 이름과 보관용 인쇄본 제목에 들어갑니다.">
                   <Text value={s.trip.title} onChange={set('trip', 'title')} placeholder="예) 2026 생존수영 안전관리 점검" />
                 </Field>
                 <Field label="출발 일시" span={6} required>
-                  <Text type="datetime-local" value={s.trip.startAt} onChange={set('trip', 'startAt')} />
+                  <Text type="datetime-local" value={s.trip.startAt} onChange={setStartAt} />
                 </Field>
-                <Field label="도착 일시" span={6}>
+                <Field label="도착 일시" span={6} hint="출발 일시를 고르면 같은 날 18:00 으로 채워집니다. 다르면 고치세요.">
                   <Text type="datetime-local" value={s.trip.endAt} onChange={set('trip', 'endAt')} />
                 </Field>
                 <Field label="출발지" span={5} required hint="지역명이 들어가면 거리가 자동 산출됩니다.">
@@ -1098,6 +1405,65 @@ export default function App() {
 
                   <div className="divider" />
 
+                  <div className="subhead">경유지 · 상행 / 하행 거리</div>
+                  <div className="grid">
+                    <Field label="경유지 1 (선택)" span={6} hint="경유가 없으면 비워 두세요.">
+                      <Text value={s.car.via1} onChange={set('car', 'via1')} list="placeBook" placeholder="예) 김천" />
+                    </Field>
+                    <Field label="경유지 2 (선택)" span={6}>
+                      <Text value={s.car.via2} onChange={set('car', 'via2')} list="placeBook" placeholder="예) 대전" />
+                    </Field>
+                  </div>
+                  {vias.length ? (
+                    <div className="stack">
+                      <div className="rowhead" style={{ gridTemplateColumns: '1fr 140px 150px' }}>
+                        <span>상행 구간 (출발 → 경유 → 도착)</span><span>거리</span><span>지도</span>
+                      </div>
+                      <div className="rows">
+                        {viaPts.slice(0, -1).map((pt, i) => (
+                          <div className="row" key={i} style={{ gridTemplateColumns: '1fr 140px 150px' }}>
+                            <span style={{ fontSize: 13 }}>{(pt || '(비어 있음)') + ' → ' + (viaPts[i + 1] || '(비어 있음)')}</span>
+                            <div className="inputgroup">
+                              <input className="input input--num" inputMode="decimal"
+                                value={(s.car.legKm || [])[i] === undefined ? '' : (s.car.legKm || [])[i]}
+                                onChange={(e) => setLegKm(i, e.target.value.replace(/[^0-9.]/g, ''))} />
+                              <span className="inputgroup__unit">km</span>
+                            </div>
+                            <a className="btn btn--sm" target="_blank" rel="noreferrer"
+                              href={kakaoRouteUrl(pt, viaPts[i + 1])}>카카오맵 길찾기</a>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="inline">
+                        <button type="button" className="btn btn--sm" onClick={autoLegs}>구간 거리 자동 채우기</button>
+                        <span className="help">구간 합계가 위 <strong>편도(상행) 거리</strong>로 자동 입력됩니다 · 현재 {num(s.car.distance)}km</span>
+                      </div>
+                    </div>
+                  ) : null}
+                  {s.trip.roundTrip ? (
+                    <div className="grid">
+                      <Field label="하행 거리 (도착 → 출발)" span={4}
+                        hint="비우면 상행과 같은 거리로 계산합니다. 돌아오는 길이 다르면 입력하세요.">
+                        <Decimal value={s.car.distBack} onChange={(v) => up('car', { distBack: v })} unit="km" />
+                      </Field>
+                      <div className="field c4">
+                        <label className="label">하행 자동 · 지도</label>
+                        <div className="inline">
+                          <button type="button" className="btn btn--sm" onClick={autoBack}>하행 자동</button>
+                          <a className="btn btn--sm" target="_blank" rel="noreferrer"
+                            href={kakaoRouteUrl(s.trip.dest, s.trip.origin)}>카카오맵 길찾기</a>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                  <Note>
+                    <strong>경유 시 입력 유의</strong> — 상행은 <strong>출발 → 경유1 · 2 → 도착</strong>, 하행은 <strong>도착 → 출발</strong>로 거리를 확인합니다.
+                    {' '}상행과 하행 거리가 다르면 운임비 산출내역에 <strong>상행 · 하행 두 줄</strong>로 나뉘어 계산됩니다.
+                    {' '}경유지는 신청서 운임 비고에도 적힙니다.
+                  </Note>
+
+                  <div className="divider" />
+
                   <div className="subhead">지도에서 거리 확인 → 캡처 첨부</div>
                   <div className="actions">
                     <a className="btn btn--sm" target="_blank" rel="noreferrer"
@@ -1109,10 +1475,22 @@ export default function App() {
                     <a className="btn btn--sm btn--ghost" target="_blank" rel="noreferrer"
                       href={naverSearchUrl(s.trip.dest)}>네이버지도 · 목적지</a>
                   </div>
+                  <div className="actions">
+                    <a className="btn btn--sm btn--primary" target="_blank" rel="noreferrer"
+                      href={kakaoRouteUrl(s.trip.origin, s.trip.dest)}>카카오맵 자동차 길찾기 · 상행 (출발→도착)</a>
+                    <a className="btn btn--sm btn--primary" target="_blank" rel="noreferrer"
+                      href={kakaoRouteUrl(s.trip.dest, s.trip.origin)}>카카오맵 자동차 길찾기 · 하행 (도착→출발)</a>
+                  </div>
                   <Note>
                     지도에서 <strong>길찾기 → 자동차</strong>로 거리를 확인하고 화면을 캡처한 뒤,
                     위 <strong>편도 거리</strong>에 km를 입력하고 캡처를 첨부하세요.
-                    캡처는 자동으로 줄여서 문서의 증빙에 그림으로 들어갑니다.
+                    캡처를 올리면 <strong>거리(km)를 자동으로 읽어 입력</strong>하고, 캡처는 문서의 증빙에 그림으로 들어갑니다.
+                    {' '}왕복이면 둘째 캡처가 하행 거리로 들어갑니다.
+                    {' '}<label style={{ whiteSpace: 'nowrap' }}>
+                      <input type="checkbox" checked={!(s.opt && s.opt.ocrKorean === false)}
+                        onChange={(e) => setOpt('ocrKorean', e.target.checked)} />
+                      {' '}한글까지 인식 (통행료 · 처음 한 번 큰 용량 내려받음)
+                    </label>
                   </Note>
                   <div className="drop" data-paste="distance" tabIndex={0}
                     onClick={() => distRef.current && distRef.current.click()}
@@ -1123,6 +1501,43 @@ export default function App() {
                   </div>
                   <input ref={distRef} type="file" multiple accept="image/*" className="sr-only"
                     onChange={(e) => { addCapture('distance', e.target.files); e.target.value = '' }} />
+                  {ocr ? (
+                    <Note kind={ocr.error ? 'warn' : 'accent'}>
+                      {ocr.busy ? (
+                        <>캡처에서 거리를 읽는 중… {Math.round((ocr.progress || 0) * 100)}% <span className="help">(처음 한 번은 인식 엔진을 내려받느라 시간이 걸립니다 · 이미지는 외부로 전송되지 않습니다)</span></>
+                      ) : ocr.error ? ocr.error : (
+                        <>
+                          <strong>인식된 거리</strong> — 값을 눌러 알맞은 칸에 넣으세요. 첫 값은 이미 자동 입력되었습니다.
+                          <div className="actions" style={{ marginTop: 6 }}>
+                            {ocr.kms.map((k) => (
+                              <span key={k} className="inline" style={{ gap: 4 }}>
+                                <b>{k}km</b>
+                                <button type="button" className="btn btn--sm" onClick={() => { applyKm(k, 'up'); toast(k + 'km 를 상행 거리로 넣었습니다.') }}>상행</button>
+                                {s.trip.roundTrip ? (
+                                  <button type="button" className="btn btn--sm btn--ghost" onClick={() => { applyKm(k, 'back'); toast(k + 'km 를 하행 거리로 넣었습니다.') }}>하행</button>
+                                ) : null}
+                              </span>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </Note>
+                  ) : null}
+                  {ocr && !ocr.busy && ocr.tolls && ocr.tolls.length ? (
+                    <Note>
+                      <strong>지도에 표시된 통행료</strong> {ocr.tolls.map((v) => won(v) + '원').join(' · ')} (예상 요금 · 실제 영수증과 다를 수 있음)
+                      <div className="actions" style={{ marginTop: 6 }}>
+                        {ocr.tolls.map((v) => (
+                          <button key={v} type="button" className="btn btn--sm" onClick={() => {
+                            setS((pv) => Object.assign({}, pv, { car: Object.assign({}, pv.car, {
+                              tollItems: (pv.car.tollItems || []).concat([{ label: '지도 예상 통행료 (영수증으로 교체)', amount: String(v) }]),
+                            }) }))
+                            toast('통행료 ' + won(v) + '원을 통행료 내역에 넣었습니다. 영수증 금액으로 바꾸세요.')
+                          }}>{won(v)}원 통행료 내역에 넣기</button>
+                        ))}
+                      </div>
+                    </Note>
+                  ) : null}
                   {(s.receipts || []).some((r) => r.tag === 'distance') ? (
                     <div className="thumbs">
                       {s.receipts.map((r, i) => r.tag === 'distance' ? (
@@ -1208,11 +1623,12 @@ export default function App() {
                       </Field>
                     ) : (
                       <>
-                        <Field label="유가" span={4} hint={'기준단가표 · ' + (s.car.fuelType || '')}>
-                          <Money value={num(s.car.fuelPrice)} onChange={(v) => up('car', { fuelPrice: v })} unit="원/L" />
+                        <Field label={fuelUnits(s.car.fuelType).name} span={4}
+                          hint={(s.car.fuelType === '전기' || s.car.fuelType === '수소') ? '전기 · 수소는 충전 단가를 직접 입력' : '기준단가표 · ' + (s.car.fuelType || '')}>
+                          <Money value={num(s.car.fuelPrice)} onChange={(v) => up('car', { fuelPrice: v })} unit={fuelUnits(s.car.fuelType).price} />
                         </Field>
                         <Field label="연비" span={4} hint="차종 기본 연비">
-                          <Decimal value={s.car.efficiency} onChange={(v) => up('car', { efficiency: v })} unit="km/L" />
+                          <Decimal value={s.car.efficiency} onChange={(v) => up('car', { efficiency: v })} unit={fuelUnits(s.car.fuelType).eff} />
                         </Field>
                       </>
                     )}
@@ -1231,8 +1647,14 @@ export default function App() {
                           <Text type="date" value={s.car.baseDate || ''} onChange={set('car', 'baseDate')} />
                         </Field>
                         <div className="field c4">
-                          <label className="label">유가 확인</label>
-                          <a className="btn" target="_blank" rel="noreferrer" href={OPINET_URL}>오피넷에서 확인</a>
+                          <label className="label">{fuelUnits(s.car.fuelType).name} 확인</label>
+                          {s.car.fuelType === '전기' ? (
+                            <a className="btn" target="_blank" rel="noreferrer" href={EV_PRICE_URL}>전기차 충전요금 확인 (EV)</a>
+                          ) : s.car.fuelType === '수소' ? (
+                            <a className="btn" target="_blank" rel="noreferrer" href={H2_PRICE_URL}>수소 충전가격 확인 (하이넷)</a>
+                          ) : (
+                            <a className="btn" target="_blank" rel="noreferrer" href={OPINET_URL}>오피넷에서 확인</a>
+                          )}
                         </div>
                         <div className="field c4">
                           <label className="label">기준단가표 반영</label>
@@ -1243,7 +1665,7 @@ export default function App() {
                         <div className="grid">
                           <Field label="오는 날 유가 (선택)" span={4}
                             hint="가는 날과 유가가 다르면 입력 → 양식에 날짜별 2행으로 나뉩니다.">
-                            <Decimal value={s.car.fuelPrice2} onChange={(v) => up('car', { fuelPrice2: v })} unit="원/L" />
+                            <Decimal value={s.car.fuelPrice2} onChange={(v) => up('car', { fuelPrice2: v })} unit={fuelUnits(s.car.fuelType).price} />
                           </Field>
                         </div>
                       ) : null}
@@ -1278,10 +1700,11 @@ export default function App() {
                   ) : null}
 
                   <div className="formula">
-                    {s.car.mode === 'unit'
-                      ? c.dist + 'km × ' + won(s.car.unitRate) + '원/km = ' + won(c.fuel) + '원'
-                      : num(s.car.distance) + 'km × ' + (s.trip.roundTrip ? 2 : 1) + ' × ' +
-                        won(s.car.fuelPrice) + '원 ÷ ' + num(s.car.efficiency) + ' = ' + won(c.fuel) + '원'}
+                    {fuelLegs(s).map((g, i) => (
+                      (i ? ' + ' : '') + (s.car.mode === 'unit'
+                        ? g.A + 'km × ' + g.B + ' × ' + won(s.car.unitRate) + '원/km'
+                        : g.A + 'km × ' + g.B + ' × ' + won(g.price) + '원 ÷ ' + num(s.car.efficiency))
+                    )).join('') + ' = ' + won(c.fuel) + '원'}
                   </div>
                 </div>
               </Card>
@@ -1292,6 +1715,13 @@ export default function App() {
                     통행료와 주차료는 실제 영수증 금액에 따라 달라지므로 <strong>자동 입력하지 않습니다.</strong>
                     {' '}건별로 적으면 산출내역 문서에 세부 표로 들어갑니다.
                   </Note>
+                  <div className="actions">
+                    <a className="btn btn--sm" target="_blank" rel="noreferrer" href={HIPASS_URL}>하이패스 사용내역 조회</a>
+                    <a className="btn btn--sm btn--ghost" target="_blank" rel="noreferrer" href={EX_URL}>고속도로 통행요금 조회 (한국도로공사)</a>
+                  </div>
+                  <CaptureZone zone="toll" receipts={s.receipts} onFiles={(f) => addCapture('toll', f)} onDel={delReceipt}
+                    title="통행료 · 주차료 영수증 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택"
+                    sub="이미지(캡처)와 PDF 모두 가능 · 문서 끝 증빙자료에 그림으로 들어갑니다" />
                   <div className="grid">
                     <div className="field c6">
                       <label className="label">통행료 내역</label>
@@ -1383,6 +1813,9 @@ export default function App() {
                       onDel={fareDel}
                       onAuto={fareAuto}
                     />
+                    <CaptureZone zone="ticket" receipts={s.receipts} onFiles={(f) => addCapture('ticket', f)} onDel={delReceipt}
+                      title="승차권 · 영수증 · 여기를 클릭한 뒤 Ctrl+V · 끌어다 놓기 · 클릭해 선택"
+                      sub="KTX · 버스 · 항공 승차권 캡처 또는 PDF · 이 단계에서 영역 밖에서 Ctrl+V 하면 승차권으로 들어갑니다" />
                     <div className="divider" />
                     <div className="grid">
                       {(s.fare.items || []).length ? (
@@ -1435,7 +1868,7 @@ export default function App() {
                   {FUEL_TYPES.map((f) => (
                     <Field key={f} label={f} span={4}
                       hint={rates.fuel[f].src === 'verified' ? '첨부 산출내역 값' : rates.fuel[f].src === 'user' ? '직접 수정' : '참고 기본값'}>
-                      <Decimal value={rates.fuel[f].v} onChange={(v) => setFuelRate(f, v)} unit="원/L" />
+                      <Decimal value={rates.fuel[f].v} onChange={(v) => setFuelRate(f, v)} unit={fuelUnits(f).price} />
                     </Field>
                   ))}
 
@@ -1443,7 +1876,7 @@ export default function App() {
                   {CAR_TYPES.map((k) => (
                     <Field key={k} label={k} span={4}
                       hint={rates.car[k].src === 'verified' ? '첨부 산출내역 값' : rates.car[k].src === 'user' ? '직접 수정' : '참고 기본값'}>
-                      <Decimal value={rates.car[k].eff} onChange={(v) => setEffRate(k, v)} unit="km/L" />
+                      <Decimal value={rates.car[k].eff} onChange={(v) => setEffRate(k, v)} unit={fuelUnits(rates.car[k].fuel).eff} />
                     </Field>
                   ))}
                 </div>
@@ -1530,7 +1963,9 @@ export default function App() {
                   </div>
 
                   <div className="formula">
-                    {'숙박비 ' + won(s.allow.lodgeRate) + '원 × ' + num(s.allow.lodgeNights) + '박' +
+                    {'숙박비 ' + (c.lodgeActual > 0
+                      ? '실비 ' + won(c.lodgeActual) + '원 (상한 ' + won(c.lodgeCap) + '원 이내)'
+                      : won(s.allow.lodgeRate) + '원 × ' + num(s.allow.lodgeNights) + '박') +
                       (s.allow.lodgeRatio !== '1/1' ? ' × ' + s.allow.lodgeRatio : '') + ' = ' + won(c.lodgeRaw) + '원'}
                     <br />
                     {'식비 ' + won(s.allow.mealRate) + '원 × ' + num(s.allow.mealDays) + '일' +
@@ -1547,8 +1982,17 @@ export default function App() {
                         onChange={(v) => up('allow', { lodgeArea: v, lodgeRate: rates.lodge[v], autoRate: false })}
                         options={LODGE_AREAS} />
                     </Field>
-                    <Field label="숙박비 비고" span={8} hint="신청서 비고 칸에 그대로 들어갑니다.">
-                      <Text value={s.allow.lodgeNote} onChange={set('allow', 'lodgeNote')} placeholder="예) 박수진 일괄 결제" />
+                    <Field label="숙박 실비 (영수증 합계)" span={4}
+                      hint={c.lodgeOver
+                        ? '상한액(' + won(c.lodgeCap) + '원)을 넘어 상한액까지만 청구됩니다.'
+                        : num(s.allow.lodgeActual) > 0
+                          ? '상한액 이내 실비 ' + won(c.lodgeRaw) + '원으로 정산합니다.'
+                          : '비우면 상한액 그대로 청구합니다. 실제 요금이 적으면 입력하세요.'}>
+                      <Money value={s.allow.lodgeActual === '' ? '' : num(s.allow.lodgeActual)}
+                        onChange={(v) => up('allow', { lodgeActual: v > 0 ? v : '' })} />
+                    </Field>
+                    <Field label="숙박비 비고" span={4} hint="신청서 비고 칸에 그대로 들어갑니다.">
+                      <Text value={s.allow.lodgeNote} onChange={set('allow', 'lodgeNote')} placeholder="예) ○○○ 일괄 결제" />
                     </Field>
                     <Field label="식비 비고" span={6}>
                       <Text value={s.allow.mealNote} onChange={set('allow', 'mealNote')} placeholder="예) 조식·석식 제공" />
@@ -1679,6 +2123,71 @@ export default function App() {
 
           {step === 5 ? (
             <>
+              <Card
+                title="관련 내용 → 자동 요약"
+                sub="공문 · 계획서 · 회의자료 · 연수 안내문"
+                right={<Switch checked={s.report.autoSum !== false} onChange={(v) => up('report', { autoSum: v })}
+                  text="붙여넣으면 자동 요약" />}
+              >
+                <div className="stack">
+                  <Note kind="accent">
+                    출장과 관련된 <strong>공문 · 안내문 · 회의자료의 내용</strong>을 아래에 붙여넣으면, 핵심만 골라
+                    <strong> 개조식(○ / -)</strong>으로 정리해 위 <strong>주요 내용</strong>에 넣습니다.
+                    {' '}목적 · 참석자 · 장소가 적혀 있으면 비어 있는 칸에 함께 채웁니다.
+                    {' '}내 컴퓨터 안에서만 계산하며 외부로 전송하지 않습니다.
+                  </Note>
+                  <Area value={s.report.refs} onChange={set('report', 'refs')} rows={9}
+                    placeholder={'여기에 공문 · 계획서 · 회의 자료의 글을 붙여넣으세요.\n\n예)\n목적: 2027년도 이스쿨 사업 운영 계획 공유 및 협조 사항 협의\n참석 대상: 각 시도 이스쿨 사업 담당자\n1. 사업 운영 계획\n 가. 운영 학교를 20개교 확대하여 운영할 예정입니다.\n2. 협의 안건\n ○ 시도별 운영 학교 선정 기준 및 일정 조정'} />
+                  <div className="inline" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <button type="button" className="btn btn--sm" onClick={() => sumFileRef.current && sumFileRef.current.click()}>
+                      파일에서 불러오기 (.hwpx · .docx · .txt)
+                    </button>
+                    <input ref={sumFileRef} type="file" accept=".txt,.md,.hwpx,.docx" className="sr-only"
+                      onChange={(e) => { loadSumFile(e.target.files[0]); e.target.value = '' }} />
+                    <Seg
+                      value={s.report.sumLevel || 'normal'}
+                      onChange={(v) => up('report', { sumLevel: v })}
+                      options={Object.keys(SUM_LEVELS).map((k) => ({ v: k, t: SUM_LEVELS[k].label + ' (' + SUM_LEVELS[k].items + '건)' }))}
+                    />
+                    <Switch checked={s.report.gaejosik !== false} onChange={(v) => up('report', { gaejosik: v })}
+                      text="~함 · ~임 체로 다듬기" />
+                  </div>
+                  <div className="inline" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <button type="button" className="btn btn--primary btn--sm" onClick={() => applySummary(true)}>
+                      {String(s.report.main || '').trim() && !s.report.mainAuto ? '요약으로 다시 채우기 (주요 내용 덮어쓰기)' : '요약해서 주요 내용에 넣기'}
+                    </button>
+                    {sumInfo ? (
+                      <span className="help">전체 {sumInfo.stats.candidates}문장 중 핵심 {sumInfo.stats.picked}건을 골랐습니다.</span>
+                    ) : null}
+                  </div>
+                  {String(s.report.main || '').trim() && !s.report.mainAuto && String(s.report.refs || '').trim() ? (
+                    <Note>
+                      주요 내용을 직접 고쳐서 <strong>자동 요약이 멈춘 상태</strong>입니다. 관련 내용을 바꿔도 직접 쓴 글은 지워지지 않습니다.
+                      다시 요약으로 채우려면 위 버튼을 누르세요.
+                    </Note>
+                  ) : null}
+                  {sumInfo && (sumInfo.meta.place || sumInfo.meta.when) ? (
+                    <div className="kv">
+                      {sumInfo.meta.when ? (
+                        <div className="kv__row"><span className="kv__k">자료의 일시</span><span className="kv__v">{sumInfo.meta.when}</span></div>
+                      ) : null}
+                      {sumInfo.meta.place ? (
+                        <div className="kv__row">
+                          <span className="kv__k">자료의 장소</span>
+                          <span className="kv__v">
+                            {sumInfo.meta.place}{' '}
+                            {sumInfo.meta.place !== s.trip.dest ? (
+                              <button type="button" className="btn btn--sm btn--ghost"
+                                onClick={() => { up('trip', { dest: sumInfo.meta.place }); toast('목적지에 적용했습니다.') }}>목적지로 적용</button>
+                            ) : null}
+                          </span>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </Card>
+
               {(() => {
                 const n = neisReport(s)
                 const miss = []
@@ -1692,8 +2201,8 @@ export default function App() {
                         <Text value={s.report.attendees} onChange={set('report', 'attendees')} placeholder="참석자 또는 협의 대상" />
                       </Field>
                       <Field label="라. 주요 내용" span={12} required hint="여러 줄 입력 가능 · 줄바꿈은 그대로 복사됩니다">
-                        <Area value={s.report.main} onChange={set('report', 'main')} rows={5}
-                          placeholder="예) 2027년 이스쿨 사업 운영 협의(운영 계획, 변경 사항 등)" />
+                        <Area value={s.report.main} onChange={(v) => up('report', { main: v, mainAuto: false })} rows={7}
+                          placeholder="예) 2027년 이스쿨 사업 운영 협의(운영 계획, 변경 사항 등) — 아래 '관련 내용'을 붙여넣으면 자동으로 채워집니다." />
                       </Field>
                     </div>
                     {miss.length ? (
@@ -1717,26 +2226,16 @@ export default function App() {
                 )
               })()}
 
-              <Card title="참고자료" sub="주요 내용 작성에 활용">
-                <div className="stack">
-                  <Note>
-                    공문·계획서·회의자료의 핵심 내용을 붙여넣어 두고, 아래 버튼으로 <strong>주요 내용</strong>에 옮겨 다듬으세요.
-                    파일 자체는 <strong>증빙 첨부</strong> 단계에서 함께 담을 수 있습니다.
-                  </Note>
-                  <div className="grid">
-                    <Field label="참고자료 요약 · 발췌" span={12}>
-                      <Area value={s.report.refs} onChange={set('report', 'refs')} rows={5}
-                        placeholder={'예)\n- 2027년도 이스쿨 사업 운영 계획\n- 협의 안건: 운영 계획, 변경 사항'} />
-                    </Field>
-                  </div>
-                  <div className="inline">
-                    <button className="btn btn--sm" onClick={() => {
-                      if (!String(s.report.refs || '').trim()) { toast('참고자료를 먼저 붙여넣으세요.', 'err'); return }
-                      up('report', { main: s.report.main || s.report.refs })
-                      toast('참고자료를 주요 내용에 옮겼습니다. 나이스에 붙여넣을 문장으로 다듬으세요.')
-                    }}>주요 내용으로 옮기기</button>
-                    <span className="help">외부 전송 없이 입력값만 사용합니다.</span>
-                  </div>
+              <Card title="결과 · 향후 조치 (선택)" sub="보관용 인쇄본(PDF)에 들어갑니다 · 나이스 붙여넣기 내용에는 포함되지 않음">
+                <div className="grid">
+                  <Field label="결과 및 시사점" span={12}>
+                    <Area value={s.report.result} onChange={(v) => up('report', { result: v, sideAuto: false })} rows={3}
+                      placeholder="자동 요약에서 결과성 문장이 있으면 여기에 채워집니다." />
+                  </Field>
+                  <Field label="향후 조치사항" span={12}>
+                    <Area value={s.report.followup} onChange={(v) => up('report', { followup: v, sideAuto: false })} rows={3}
+                      placeholder="후속 일정 · 제출 기한 등" />
+                  </Field>
                 </div>
               </Card>
             </>
@@ -1744,6 +2243,7 @@ export default function App() {
 
           {step === 6 ? (
             <>
+              <CheckCard checks={checks} chk={chk} onGo={setStep} />
               <Card title="문서 생성" sub="HWPX · 한글 2014 이상">
                 <div className="docs">
                   <div className="doc">
@@ -1837,6 +2337,15 @@ export default function App() {
             </div>
           </div>
 
+          {chk.err + chk.warn > 0 ? (
+            <button type="button" className={'checkchip' + (chk.err ? ' checkchip--err' : '')} onClick={() => setStep(6)}>
+              <b>{chk.err ? '빠진 항목 ' + chk.err + '건' : '확인 필요 ' + chk.warn + '건'}</b>
+              <span>{(checks.find((x) => x.level !== 'info') || {}).msg}</span>
+            </button>
+          ) : (
+            <div className="checkchip checkchip--ok"><b>점검 통과</b><span>필수 항목이 모두 채워졌습니다.</span></div>
+          )}
+
           <Card title="별지 제3호서식 청구액">
             <div className="kv">
               <Row k="숙박비 ⒜" v={c.lodge} />
@@ -1909,6 +2418,34 @@ export default function App() {
         ))}
       </div>
     </div>
+  )
+}
+
+const LV = { err: { t: '필수', c: 'err' }, warn: { t: '확인', c: 'warn' }, info: { t: '참고', c: 'info' } }
+
+function CheckCard({ checks, chk, onGo }) {
+  const NAMES = ['기본정보', '출장정보', '교통 · 운임', '여비 항목', '증빙 첨부', '출장보고서', '문서 생성']
+  return (
+    <Card title="제출 전 점검" sub={chk.err ? '필수 ' + chk.err + ' · 확인 ' + chk.warn + ' · 참고 ' + chk.info : '문서를 만들기 전 마지막 확인'}>
+      {checks.length ? (
+        <div className="checklist">
+          {checks.map((x, i) => (
+            <div className={'checkrow checkrow--' + LV[x.level].c} key={i}>
+              <span className="checkrow__lv">{LV[x.level].t}</span>
+              <span className="checkrow__msg">{x.msg}</span>
+              <button type="button" className="btn btn--sm btn--ghost" onClick={() => onGo(x.step)}>{NAMES[x.step]} →</button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="empty"><strong>점검할 항목이 없습니다</strong><span>빠진 값이나 어긋난 값이 발견되지 않았습니다.</span></div>
+      )}
+      <Note kind={chk.err ? 'warn' : 'accent'}>
+        {chk.err
+          ? '필수 항목이 비어 있으면 양식 칸이 빈 채로 나옵니다. 고친 뒤 다시 확인하세요.'
+          : '필수 항목은 모두 채워졌습니다. 생성 후 한글에서 열어 모양을 한 번 확인한 뒤 제출하세요.'}
+      </Note>
+    </Card>
   )
 }
 

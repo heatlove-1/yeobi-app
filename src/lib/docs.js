@@ -3,7 +3,7 @@ import { buildHwpx, p, tbl, pic, pageBreak, dataUrlToBytes, imageInfo, CH, AL } 
 import { buildFareForm } from './fareForm.js'
 import { neisReport } from './neis.js'
 import { buildSettleForm } from './settleForm.js'
-import { compute, won, kDate, fmtDateTime, num, transportMeta, periodKText, ratioLabel, RATIO_WHY, daysText } from './calc.js'
+import { compute, lodgeNoteOf, won, kDate, fmtDateTime, num, transportMeta, periodKText, ratioLabel, RATIO_WHY, daysText } from './calc.js'
 
 /* column widths in HWPUNIT (A4 text area ~ 42520) */
 const W4 = [6600, 14660, 6600, 14660]
@@ -202,7 +202,7 @@ export function docSettlement(s, prep) {
     { t: '비고', head: true, colspan: 3 },
   ])
 
-  rows.push(fixedRow('숙박비 ⒜', allow.lodgeNights, '박', c.lodgeShown, c.lodge, allow.lodgeNote, allow.lodgeCard, allow.lodgeRatio))
+  rows.push(fixedRow('숙박비 ⒜', allow.lodgeNights, '박', c.lodgeShown, c.lodge, lodgeNoteOf(allow, c), allow.lodgeCard, allow.lodgeRatio))
   rows.push(fixedRow('식 비 ⒝', allow.mealDays, '일', c.mealShown, c.meal, allow.mealNote, allow.mealCard, allow.mealRatio))
   rows.push(fixedRow('일 비 ⒞', allow.dailyDays, '일', c.dailyShown, c.daily, allow.dailyNote, allow.dailyCard, allow.dailyRatio))
 
@@ -312,7 +312,7 @@ function detailLines(s, c) {
     out.push(t)
   }
 
-  line('숙박비', allow.lodgeRate, allow.lodgeNights, '박', allow.lodgeRatio, c.lodgeRaw, allow.lodgeCard, allow.lodgeNote)
+  line('숙박비', c.lodgeUnit, allow.lodgeNights, '박', allow.lodgeRatio, c.lodgeRaw, allow.lodgeCard, lodgeNoteOf(allow, c))
   line('식비', allow.mealRate, allow.mealDays, '일', allow.mealRatio, c.mealRaw, allow.mealCard, allow.mealNote)
   line('일비', allow.dailyRate, allow.dailyDays, '일', allow.dailyRatio, c.dailyRaw, allow.dailyCard, allow.dailyNote)
 
@@ -373,7 +373,7 @@ export function settleModel(s) {
     org: basic.org || '', dept: basic.dept || '', rank: basic.rank || '', name: basic.name || '',
     period: periodText(s), dest: s.trip.dest || '', purpose: s.trip.purpose || '',
     fixed: [
-      fixed(allow.lodgeNights, '박', c.lodgeShown, c.lodge, allow.lodgeNote, allow.lodgeCard, allow.lodgeRatio),
+      fixed(allow.lodgeNights, '박', c.lodgeShown, c.lodge, lodgeNoteOf(allow, c), allow.lodgeCard, allow.lodgeRatio),
       fixed(allow.mealDays, '일', c.mealShown, c.meal, allow.mealNote, allow.mealCard, allow.mealRatio),
       fixed(allow.dailyDays, '일', c.dailyShown, c.daily, allow.dailyNote, allow.dailyCard, allow.dailyRatio),
     ],
@@ -591,7 +591,8 @@ function safe(v) {
 
 export function baseName(s) {
   const d = String(s.basic.applyDate || '').replace(/-/g, '')
-  return safe((s.basic.name || '출장자') + '_' + d)
+  const title = String((s.trip && s.trip.title) || '').trim().slice(0, 20).trim()
+  return safe((s.basic.name || '출장자') + '_' + d + (title ? '_' + title : ''))
 }
 
 export function download(blob, filename) {
@@ -697,6 +698,19 @@ export async function downloadBundle(s, opts) {
   return { docs: kinds.length, images: prep.bins.length, skipped: prep.skipped.length }
 }
 
+/* 인쇄용 보고서 : 비어 있는 항목은 빼고 번호를 다시 매긴다 */
+function reportSections(s) {
+  const r = s.report || {}
+  const list = [
+    ['출장 개요', s.trip.detail || s.trip.purpose],
+    ['주요 추진 내용', r.main],
+    ['결과 및 시사점', r.result],
+    ['향후 조치사항', r.followup],
+    ['참고자료 요약', r.refs],
+  ]
+  return list.filter(function (x) { return String(x[1] || '').trim() })
+}
+
 /* ---------- printable HTML (PDF fallback, embeds receipt images) ---------- */
 
 export function openPrintView(s) {
@@ -728,7 +742,7 @@ export function openPrintView(s) {
   }
   const rows =
     '<tr><th>구 분</th><th>지급일수</th><th>단가</th><th>청구액</th><th>비고</th></tr>' +
-    fixed('숙박비 ⒜', allow.lodgeNights, '박', c.lodgeShown, allow.lodgeRatio, c.lodge, allow.lodgeCard, allow.lodgeNote) +
+    fixed('숙박비 ⒜', allow.lodgeNights, '박', c.lodgeShown, allow.lodgeRatio, c.lodge, allow.lodgeCard, lodgeNoteOf(allow, c)) +
     fixed('식 비 ⒝', allow.mealDays, '일', c.mealShown, allow.mealRatio, c.meal, allow.mealCard, allow.mealNote) +
     fixed('일 비 ⒞', allow.dailyDays, '일', c.dailyShown, allow.dailyRatio, c.daily, allow.dailyCard, allow.dailyNote) +
     '<tr><th>운 임 ⒟</th><td class="c">-</td><td class="n">-</td><td class="n">' + won(c.transport) +
@@ -744,7 +758,7 @@ export function openPrintView(s) {
   }).join('')
 
   const html = '<!doctype html><html lang="ko"><head><meta charset="utf-8">' +
-    '<title>출장정산 ' + esc2(s.basic.name) + '</title><style>' +
+    '<title>출장정산 ' + esc2(s.basic.name) + (s.trip.title ? ' · ' + esc2(s.trip.title) : '') + '</title><style>' +
     '@page{size:A4;margin:18mm 16mm}' +
     'body{font-family:Pretendard,-apple-system,"Malgun Gothic",sans-serif;color:#111;font-size:11pt;line-height:1.6}' +
     'h1{font-size:17pt;text-align:center;margin:0 0 14px;letter-spacing:-.5px}' +
@@ -810,11 +824,9 @@ export function openPrintView(s) {
     '<table><tr><th>출장자</th><td>' + esc2(s.basic.name) + '</td><th>동행자</th><td>' + esc2(companionText(s)) + '</td></tr>' +
     '<tr><th>출장기간</th><td colspan="3">' + esc2(periodText(s)) + '</td></tr>' +
     '<tr><th>출장장소</th><td colspan="3">' + esc2(s.trip.dest) + '</td></tr></table>' +
-    '<h2>1. 출장 개요</h2><div>' + nl(s.trip.detail || s.trip.purpose) + '</div>' +
-    '<h2>2. 주요 추진 내용</h2><div>' + nl(s.report.main) + '</div>' +
-    '<h2>3. 결과 및 시사점</h2><div>' + nl(s.report.result) + '</div>' +
-    '<h2>4. 향후 조치사항</h2><div>' + nl(s.report.followup) + '</div>' +
-    (String(s.report.refs || '').trim() ? '<h2>5. 참고자료 요약</h2><div>' + nl(s.report.refs) + '</div>' : '') +
+    reportSections(s).map(function (sec, i) {
+      return '<h2>' + (i + 1) + '. ' + sec[0] + '</h2><div>' + nl(sec[1]) + '</div>'
+    }).join('') +
     (imgs ? '<div class="page"></div><h1>증빙자료</h1>' + imgs : '') +
     '</body></html>'
 

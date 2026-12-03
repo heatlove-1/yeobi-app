@@ -803,3 +803,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .seg--wide { width: 100%; }
 .seg--wide .seg__b { flex: 1 1 0; }
+
+/* ---- v7.1 : 제출 전 점검 · 자동 요약 ---- */
+.checklist{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.checkrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.28);font-size:13px}
+.checkrow__lv{flex:none;font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(128,128,128,.18)}
+.checkrow__msg{flex:1;min-width:0;line-height:1.45}
+.checkrow--err{border-color:#d9534f;background:rgba(217,83,79,.08)}
+.checkrow--err .checkrow__lv{background:#d9534f;color:#fff}
+.checkrow--warn{border-color:#e0a030;background:rgba(224,160,48,.09)}
+.checkrow--warn .checkrow__lv{background:#e0a030;color:#222}
+.checkchip{display:flex;flex-direction:column;gap:2px;width:100%;text-align:left;padding:10px 12px;margin-bottom:12px;border-radius:10px;border:1px solid #e0a030;background:rgba(224,160,48,.1);color:inherit;font:inherit;cursor:pointer}
+.checkchip b{font-size:13px}
+.checkchip span{font-size:12px;opacity:.85;line-height:1.4}
+.checkchip--err{border-color:#d9534f;background:rgba(217,83,79,.1)}
+.checkchip--ok{border-color:#3a9d5d;background:rgba(58,157,93,.1);cursor:default}

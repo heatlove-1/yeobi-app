@@ -22,6 +22,8 @@ export const DEFAULTS = {
     fuelPrice: 1817.68, efficiency: 12.52, unitRate: 350,
     mode: 'efficiency', toll: 0, parking: 0,
     tollItems: [], parkItems: [], driver: '', fuelPrice2: '',
+    /* 경유지(최대 2) · 구간별 거리(상행) · 하행 거리(비우면 상행과 같음) */
+    via1: '', via2: '', legKm: ['', '', ''], distBack: '',
   },
   fare: { items: [], publicFare: 0, fareNote: '', note: '' },
   /* fare.items = 운임 내역 행 : { date, mode, from, to, grade, amount, note, card } */
@@ -29,14 +31,18 @@ export const DEFAULTS = {
     autoDays: true, autoRate: true,
     appliedRateCol: false,
     lodgeRate: 70000, lodgeNights: 0, lodgeArea: '그 외 지역',
-    lodgeRatio: '1/1', lodgeNote: '', lodgeCard: false,
+    lodgeRatio: '1/1', lodgeNote: '', lodgeCard: false, lodgeActual: '',
     mealRate: 25000, mealDays: 1, mealRatio: '1/1', mealNote: '', mealCard: false,
     dailyRate: 25000, dailyDays: 1, dailyRatio: '1/1', dailyNote: '', dailyCard: false,
     etc: 0, etcNote: '',
     cardClaim: 0, deductPrepaid: 0,
   },
   receipts: [],
-  report: { refs: '', main: '', result: '', followup: '', attachNote: '', attendees: '' },
+  report: {
+    refs: '', main: '', result: '', followup: '', attachNote: '', attendees: '',
+    /* 자동 요약 : autoSum 이 켜져 있고 mainAuto(주요 내용을 직접 고치지 않음)이면 참고자료가 바뀔 때마다 다시 요약 */
+    autoSum: true, mainAuto: false, sideAuto: false, sumLevel: 'normal', gaejosik: true,
+  },
   opt: { embedReceipts: true },
 }
 
@@ -181,6 +187,16 @@ export function ratioLabel(v) {
   return t === '1/1' ? '' : t
 }
 
+/* 숙박비 비고 : 입력한 비고 + 실비 정산 표기 */
+export function lodgeNoteOf(allow, c) {
+  const parts = []
+  if (String((allow && allow.lodgeNote) || '').trim()) parts.push(String(allow.lodgeNote).trim())
+  if (c && c.lodgeActual > 0) {
+    parts.push('실비 정산' + (c.lodgeOver ? ' (상한 ' + won(num(allow.lodgeRate)) + '원/박 적용)' : ''))
+  }
+  return parts.join(' / ')
+}
+
 /* 지급일수 표기 : 숙박은 '박', 그 외는 '일' */
 export function daysText(n, unit) {
   const v = num(n)
@@ -229,19 +245,23 @@ export function fuelLegs(s) {
   const p2 = num(car.fuelPrice2)
   const d1 = dateOnly(trip.startAt)
   const d2 = dateOnly(trip.endAt)
-  const calc = function (B, price) {
-    if (car.mode === 'unit') return floor10(A * B * num(car.unitRate))
-    return eff > 0 ? floor10((A * B / eff) * price) : 0
+  /* 상행(가는 길, 경유지 포함 총거리) · 하행(오는 길). 하행을 비우면 상행과 같다 */
+  const back = num(car.distBack) > 0 ? num(car.distBack) : A
+  const calc = function (dist, B, price) {
+    if (car.mode === 'unit') return floor10(dist * B * num(car.unitRate))
+    return eff > 0 ? floor10((dist * B / eff) * price) : 0
   }
-  const split = car.mode !== 'unit' && round && p2 > 0 && p2 !== p1 && d2 && d2 !== d1
-  if (split) {
+  const priceSplit = car.mode !== 'unit' && round && p2 > 0 && p2 !== p1 && d2 && d2 !== d1
+  const asym = round && back !== A
+  if (priceSplit || asym) {
+    const q2 = priceSplit ? p2 : p1
     return [
-      { A: A, B: 1, price: p1, date: d1, fuel: calc(1, p1) },
-      { A: A, B: 1, price: p2, date: d2, fuel: calc(1, p2) },
+      { A: A, B: 1, price: p1, date: d1, fuel: calc(A, 1, p1) },
+      { A: back, B: 1, price: q2, date: d2, fuel: calc(back, 1, q2) },
     ]
   }
   const B = round ? 2 : 1
-  return [{ A: A, B: B, price: p1, date: d1, fuel: calc(B, p1) }]
+  return [{ A: A, B: B, price: p1, date: d1, fuel: calc(A, B, p1) }]
 }
 
 export function compute(s) {
@@ -251,7 +271,8 @@ export function compute(s) {
   const trip = s.trip || {}
 
   /* ---------- 차량 ---------- */
-  const dist = num(car.distance) * (trip.roundTrip ? 2 : 1)
+  const upKm = num(car.distance)
+  const dist = upKm + (trip.roundTrip ? (num(car.distBack) > 0 ? num(car.distBack) : upKm) : 0)
 
   /* 연료비 : 구간(행)별로 10원 단위 절사한 합 — 운임비 산출내역 양식의 행 구성과 같다 */
   const fuel = fuelLegs(s).reduce(function (a, g) { return a + g.fuel }, 0)
@@ -280,7 +301,9 @@ export function compute(s) {
       grade: '-',
       amount: car.card ? 0 : carTotal,
       raw: carTotal,
-      note: car.card ? '법인카드 결제' : '별지 산출내역',
+      note: (car.card ? '법인카드 결제' : '별지 산출내역') +
+        ([car.via1, car.via2].filter(function (v) { return String(v || '').trim() }).length
+          ? ' · 경유 ' + [car.via1, car.via2].filter(function (v) { return String(v || '').trim() }).join('·') : ''),
       card: !!car.card,
       auto: true,
     })
@@ -322,7 +345,12 @@ export function compute(s) {
   const mealR = parseRatio(allow.mealRatio)
   const dailyR = parseRatio(allow.dailyRatio)
 
-  const lodgeRaw = floor10(num(allow.lodgeRate) * num(allow.lodgeNights) * lodgeR)
+  /* 숙박비 : 상한액(단가 × 박수) 안에서 실제 숙박요금(영수증)이 있으면 그 금액, 없으면 상한액 */
+  const lodgeCap = floor10(num(allow.lodgeRate) * num(allow.lodgeNights))
+  const lodgeActual = num(allow.lodgeActual)
+  const lodgeBase = lodgeActual > 0 ? Math.min(floor10(lodgeActual), lodgeCap) : lodgeCap
+  const lodgeOver = lodgeActual > 0 && floor10(lodgeActual) > lodgeCap
+  const lodgeRaw = floor10(lodgeBase * lodgeR)
   const mealRaw = floor10(num(allow.mealRate) * num(allow.mealDays) * mealR)
   const dailyRaw = floor10(num(allow.dailyRate) * num(allow.dailyDays) * dailyR)
 
@@ -331,7 +359,9 @@ export function compute(s) {
   const daily = allow.dailyCard ? 0 : dailyRaw
 
   /* 단가 칸 표기값 : 감액 적용 단가로 적을지 선택 */
-  const lodgeShown = allow.appliedRateCol ? floor10(num(allow.lodgeRate) * lodgeR) : num(allow.lodgeRate)
+  const lodgeNights = num(allow.lodgeNights)
+  const lodgeUnit = lodgeActual > 0 && lodgeNights > 0 ? floor10(lodgeBase / lodgeNights) : num(allow.lodgeRate)
+  const lodgeShown = allow.appliedRateCol ? floor10(lodgeUnit * lodgeR) : lodgeUnit
   const mealShown = allow.appliedRateCol ? floor10(num(allow.mealRate) * mealR) : num(allow.mealRate)
   const dailyShown = allow.appliedRateCol ? floor10(num(allow.dailyRate) * dailyR) : num(allow.dailyRate)
 
@@ -350,8 +380,8 @@ export function compute(s) {
     dist, fuel, toll, parking, carTotal, publicFare, publicFareCard, transport, transportRaw,
     legs, carClaim,
     lodge, meal, daily, etc,
-    lodgeRaw, mealRaw, dailyRaw,
-    lodgeShown, mealShown, dailyShown,
+    lodgeRaw, mealRaw, dailyRaw, lodgeCap, lodgeActual, lodgeOver,
+    lodgeShown, mealShown, dailyShown, lodgeUnit,
     lodgeR, mealR, dailyR,
     gross, cardPaid, cardClaim, prepaid, personal, total,
     deduct: cardClaim + prepaid,
@@ -361,9 +391,34 @@ export function compute(s) {
 
 /* ---------- local storage ---------- */
 
-function read(key, fallback) {
+/* 공용 PC 모드 : 켜면 입력 내용을 sessionStorage 에 두어 탭을 닫으면 사라진다.
+   (모드 설정 자체는 localStorage 에 둔다) */
+const KEY_SHARED = 'yeobi.v1.shared'
+const KEY_RATES_NAME = 'yeobi.v4.rates'
+
+export function isSharedMode() {
+  try { return localStorage.getItem(KEY_SHARED) === '1' } catch (e) { return false }
+}
+function store(forceLocal) {
+  try { return !forceLocal && isSharedMode() ? sessionStorage : localStorage } catch (e) { return localStorage }
+}
+/* 이 브라우저에 남은 입력 · 경로 · 인물 · 단가를 모두 지운다 (화면 설정은 유지) */
+export function wipeAllData() {
+  const keys = [KEY, KEY_ROUTES, KEY_PEOPLE, KEY_RATES_NAME]
+  ;[localStorage, sessionStorage].forEach(function (st) {
+    try { keys.forEach(function (k) { st.removeItem(k) }) } catch (e) { /* ignore */ }
+  })
+}
+export function setSharedMode(on) {
   try {
-    const raw = localStorage.getItem(key)
+    if (on) localStorage.setItem(KEY_SHARED, '1')
+    else localStorage.removeItem(KEY_SHARED)
+  } catch (e) { /* ignore */ }
+}
+
+function read(key, fallback, forceLocal) {
+  try {
+    const raw = store(forceLocal).getItem(key)
     if (!raw) return fallback
     return JSON.parse(raw)
   } catch (e) {
@@ -371,9 +426,9 @@ function read(key, fallback) {
   }
 }
 
-function write(key, value) {
+function write(key, value, forceLocal) {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    store(forceLocal).setItem(key, JSON.stringify(value))
     return true
   } catch (e) {
     return false
@@ -408,7 +463,7 @@ export function saveState(s) {
 }
 
 export function clearState() {
-  try { localStorage.removeItem(KEY) } catch (e) {}
+  try { store().removeItem(KEY) } catch (e) {}
 }
 
 /* ---------- route distance book (local, no network) ---------- */
@@ -461,8 +516,8 @@ export function deletePerson(name) {
 
 /* ---------- prefs (theme) ---------- */
 
-export function loadPrefs() { return read(KEY_PREFS, { theme: 'light' }) }
-export function savePrefs(pp) { write(KEY_PREFS, pp) }
+export function loadPrefs() { return read(KEY_PREFS, { theme: 'light' }, true) }
+export function savePrefs(pp) { write(KEY_PREFS, pp, true) }
 
 /* ---------- distance via map API (optional) ---------- */
 
