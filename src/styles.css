@@ -938,3 +938,25 @@ details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}
 .alloweach__n { font-size: 12.5px; font-weight: 650; color: var(--ink); white-space: nowrap; }
 .alloweach__n em { font-style: normal; font-weight: 500; color: var(--muted); margin-left: 5px; font-size: 11.5px; }
 @media (max-width: 760px) { .alloweach { padding-left: 0; } }
+
+/* ---------- 창이 좁을 때 (1080px 이하) ---------- */
+@media (max-width: 1080px) {
+  /* 정액 여비 줄 : 감액 칸이 56px 칸으로 밀려 '전 ▾' 로 잘리던 것 → 감액은 아랫줄 전체를 쓴다 */
+  .allowrow { grid-template-columns: 84px minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1.25fr) 56px; row-gap: 6px; }
+  .allowrow > :nth-child(1) { grid-column: 1; grid-row: 1 / span 2; align-self: center; }
+  .allowrow > :nth-child(2) { grid-column: 2; grid-row: 1; }
+  .allowrow > :nth-child(3) { grid-column: 3; grid-row: 1; }
+  .allowrow > :nth-child(5) { grid-column: 4; grid-row: 1; }
+  .allowrow > :nth-child(6) { grid-column: 5; grid-row: 1; }
+  .allowrow > :nth-child(4) { grid-column: 2 / -1; grid-row: 2; }
+  .alloweach { padding-left: 84px; }
+}
+@media (max-width: 880px) {
+  /* 위 줄 : 제목이 길어 버전 · '로컬 저장 전용' 과 겹치던 것 */
+  .brand { flex: 1 1 auto; overflow: hidden; }
+  .brand__name { overflow: hidden; text-overflow: ellipsis; }
+  .brand__ver, .topbar__meta, .topbar__sep { display: none; }
+  .topbar { gap: 8px; padding: 0 12px; }
+  .topbar .btn { flex: none; }
+}
+@media (max-width: 760px) { .alloweach { padding-left: 0; } }
