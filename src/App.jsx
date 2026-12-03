@@ -516,16 +516,21 @@ export default function App() {
     setOcr({ busy: true, progress: 0, name: name })
     try {
       const mod = await import('./lib/ocr.js')
-      const text = await mod.recognizeImage(dataUrl, (p) => setOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng')
-      const r = mod.parseRouteText(text)
+      const r = await mod.recognizeRoute(dataUrl, (p) => setOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng')
       if (!r.kms.length) {
-        setOcr({ busy: false, name: name, kms: [], tolls: r.tolls, error: '캡처에서 거리(km)를 찾지 못했습니다. 길찾기 결과의 거리 숫자가 보이게 다시 캡처하거나 직접 입력하세요.' })
+        setOcr({ busy: false, name: name, kms: [], tolls: r.tolls, error: '캡처에서 거리(km)를 찾지 못했습니다. 거리 숫자(예: 69.4km)가 크게 보이게 다시 캡처하거나 직접 입력하세요.' })
         toast('거리를 읽지 못했습니다. 직접 입력하세요.', 'err')
         return
       }
-      applyKm(r.kms[0], 'auto')
-      setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls })
-      toast('캡처에서 ' + r.kms[0] + 'km 를 인식해 거리에 넣었습니다. 화면과 같은지 확인하세요.')
+      if (r.refined) {
+        applyKm(r.kms[0], 'auto')
+        setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: true })
+        toast('캡처에서 ' + r.kms[0] + 'km 를 인식해 거리에 넣었습니다. 화면과 같은지 확인하세요.')
+      } else {
+        /* 확대 재확인에 실패한 값은 틀릴 수 있어 자동 입력하지 않는다 */
+        setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: false })
+        toast('거리를 정확히 읽지 못했습니다. 후보 값을 확인해 누르거나 직접 입력하세요.', 'err')
+      }
     } catch (e) {
       setOcr({ busy: false, name: name, kms: [], error: '자동 인식을 쓸 수 없습니다(인터넷 연결 또는 인식 엔진 로드 실패). 거리를 직접 입력하세요.' })
       toast('자동 인식에 실패했습니다. 거리를 직접 입력하세요.', 'err')
@@ -1507,7 +1512,7 @@ export default function App() {
                         <>캡처에서 거리를 읽는 중… {Math.round((ocr.progress || 0) * 100)}% <span className="help">(처음 한 번은 인식 엔진을 내려받느라 시간이 걸립니다 · 이미지는 외부로 전송되지 않습니다)</span></>
                       ) : ocr.error ? ocr.error : (
                         <>
-                          <strong>인식된 거리</strong> — 값을 눌러 알맞은 칸에 넣으세요. 첫 값은 이미 자동 입력되었습니다.
+                          {ocr.refined ? <><strong>인식된 거리</strong> — 첫 값은 이미 자동 입력되었습니다. 다른 값을 쓰려면 눌러서 넣으세요.</> : <><strong>정확도가 낮은 후보</strong> — 자동 입력하지 않았습니다. 캡처와 비교해 맞는 값만 눌러서 넣거나 직접 입력하세요.</>}
                           <div className="actions" style={{ marginTop: 6 }}>
                             {ocr.kms.map((k) => (
                               <span key={k} className="inline" style={{ gap: 4 }}>
