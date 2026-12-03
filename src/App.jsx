@@ -54,6 +54,60 @@ function Text({ value, onChange, placeholder, type, readOnly, list }) {
   )
 }
 
+/* 목록에서 고르거나 직접 적는 입력칸.
+   브라우저 기본 제안 목록(datalist)은 이미 적힌 글자와 맞는 항목만 보여 줘서, 값이 들어 있으면 다른 항목을 고를 수 없다.
+   여기서는 화살표를 누르거나 칸을 누르면 항상 전체 목록을 보여 준다. */
+function Combo({ value, onChange, options, placeholder, small }) {
+  const [pos, setPos] = useState(null)        /* 열렸을 때 목록의 화면 위치 (카드에 잘리지 않게 화면 기준으로 띄운다) */
+  const box = useRef(null)
+  const v = value === undefined || value === null ? '' : value
+  const open = pos !== null
+  const show = () => {
+    const el = box.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    const below = window.innerHeight - r.bottom - 12
+    const h = Math.min(300, Math.max(140, below))
+    setPos(below >= 140
+      ? { left: r.left, top: r.bottom + 4, width: r.width, maxHeight: h }
+      : { left: r.left, bottom: window.innerHeight - r.top + 4, width: r.width, maxHeight: Math.min(300, r.top - 12) })
+  }
+  const hide = () => setPos(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const close = (e) => { if (e && e.target && e.target.closest && e.target.closest('.combo__list')) return; setPos(null) }
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close) }
+  }, [open])
+  return (
+    <div className={'combo' + (small ? ' combo--sm' : '')} ref={box}>
+      <input
+        className="input"
+        value={v}
+        placeholder={placeholder}
+        autoComplete="off"
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={show}
+        onClick={show}
+        onBlur={hide}
+        onKeyDown={(e) => { if (e.key === 'Escape' || e.key === 'Enter') hide() }}
+      />
+      <button type="button" className="combo__btn" tabIndex={-1} aria-label="목록 열기"
+        onMouseDown={(e) => { e.preventDefault(); const inp = e.currentTarget.previousSibling; if (open) hide(); else { if (inp && inp.focus) inp.focus(); show() } }}>▾</button>
+      {open ? (
+        <ul className="combo__list" role="listbox" style={pos}>
+          {options.map((o) => (
+            <li key={o} role="option" aria-selected={o === v} className={o === v ? 'is-on' : ''}
+              onMouseDown={(e) => { e.preventDefault(); onChange(o); hide() }}>{o}</li>
+          ))}
+          <li className="combo__hint" aria-hidden="true">목록에 없으면 칸에 직접 입력</li>
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 function Money({ value, onChange, unit, placeholder }) {
   return (
     <div className="inputgroup">
@@ -634,7 +688,7 @@ const STEPS = [
   { id: 'out', label: '문서 생성', hint: 'HWPX 다운로드' },
 ]
 
-const RANKS = ['장학관', '장학사', '교육연구관', '교육연구사', '사무관', '주무관', '교장', '교감', '교사', '주사', '주사보', '기타']
+const RANKS = ['장학관', '장학사', '교육연구관', '교육연구사', '사무관', '주무관', '교장', '교감', '교사', '주사', '주사보']
 
 /* ============================================================
    App
@@ -1578,7 +1632,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.4</span>
+          <span className="brand__ver">v7.4.1</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -1650,8 +1704,7 @@ export default function App() {
                     <Text value={s.basic.dept} onChange={set('basic', 'dept')} placeholder="예) ○○팀" />
                   </Field>
                   <Field label="직급 · 직위" span={4}>
-                    <Text value={s.basic.rank} onChange={set('basic', 'rank')} placeholder="직급" list="ranks" />
-                    <datalist id="ranks">{RANKS.map((r) => <option key={r} value={r} />)}</datalist>
+                    <Combo value={s.basic.rank} onChange={set('basic', 'rank')} options={RANKS} placeholder="직급" />
                   </Field>
                   <Field label="성명" span={4} required>
                     <Text value={s.basic.name} onChange={set('basic', 'name')} placeholder="성명" />
@@ -1691,8 +1744,7 @@ export default function App() {
                             }} />
                           <input className="input" placeholder="소속 · 부서" value={cp.dept}
                             onChange={(e) => setCompanion(i, 'dept', e.target.value)} />
-                          <input className="input" placeholder="직급" value={cp.rank}
-                            onChange={(e) => setCompanion(i, 'rank', e.target.value)} />
+                          <Combo small value={cp.rank} onChange={(v) => setCompanion(i, 'rank', v)} options={RANKS} placeholder="직급" />
                           <input className="input" placeholder="역할 (선택)" value={cp.role}
                             onChange={(e) => setCompanion(i, 'role', e.target.value)} />
                           <button className="row__del" title="삭제" onClick={() => delCompanion(i)}>×</button>

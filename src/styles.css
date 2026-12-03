@@ -869,3 +869,15 @@ details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}
 .caphelp__fig { width: 100%; max-width: 560px; height: auto; display: block; }
 .caphelp__list { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.65; }
 .caphelp__list li { margin: 2px 0; }
+
+/* ---------- 목록 + 직접 입력 칸 ---------- */
+.combo { position: relative; }
+.combo .input { padding-right: 34px; width: 100%; }
+.combo__btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; border-radius: 6px; }
+.combo__btn:hover { background: var(--surface-3); color: var(--ink); }
+.combo__list { position: fixed; z-index: 60; margin: 0; box-sizing: border-box; padding: 4px; list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(16, 24, 40, .12); overflow: auto; }
+.combo__list li { padding: 7px 10px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+.combo__list li:hover { background: var(--surface-3); }
+.combo__list li.is-on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+.combo__list li.combo__hint { cursor: default; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line-2); border-radius: 0; margin-top: 4px; }
+.combo__list li.combo__hint:hover { background: none; }
