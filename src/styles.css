@@ -881,3 +881,24 @@ details.adv>summary{cursor:pointer;font-weight:600;font-size:13px}
 .combo__list li.is-on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 .combo__list li.combo__hint { cursor: default; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line-2); border-radius: 0; margin-top: 4px; }
 .combo__list li.combo__hint:hover { background: none; }
+
+/* ---------- 거리 캡처 : 캡처마다 읽은 결과 ---------- */
+.caps { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); margin-top: 12px; }
+.cap { display: grid; grid-template-columns: 96px 1fr; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); overflow: hidden; }
+.cap__img { background: var(--surface-3); min-height: 110px; }
+.cap__img img { width: 100%; height: 100%; object-fit: cover; object-position: top left; display: block; }
+.cap__body { padding: 9px 11px; display: grid; gap: 8px; align-content: space-between; }
+.cap__foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.capres { display: grid; gap: 3px; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
+.capres b { font-size: 15px; color: var(--ink); }
+.capres--ok b { color: var(--ok); }
+.capres--warn b { color: var(--warn); }
+.capres--busy { color: var(--accent-ink); font-weight: 600; }
+.capres--busy .help { font-weight: 400; }
+.capres .chips { align-items: center; }
+.capres .chips b { font-size: 13.5px; color: var(--ink); }
+.distresult em { display: block; font-style: normal; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+/* 기준단가표 : 유종별 확인일 안내 */
+.ratenote { margin: 4px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--muted, #6b7280); }
+.ratenote b { color: inherit; font-weight: 700; }

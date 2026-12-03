@@ -43,16 +43,52 @@ export function parseRouteText(text) {
   return { kms: kms.slice(0, 6), tolls: tolls.slice(0, 4), raw: t }
 }
 
-/* 캡처에 적힌 출발 · 도착 이름의 순서로 상행(출발→도착) / 하행(도착→출발)을 알아낸다. 못 알아내면 null */
+/* 두 글의 편집 거리 (짧은 글 전용) */
+function editDist(a, b) {
+  const m = a.length
+  const n = b.length
+  let prev = []
+  for (let j = 0; j <= n; j++) prev[j] = j
+  for (let i = 1; i <= m; i++) {
+    const cur = [i]
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1))
+    }
+    prev = cur
+  }
+  return prev[n]
+}
+
+/* text 안에서 key 와 (tol 글자까지 틀려도) 맞는 첫 위치. 없으면 -1 */
+function findNear(text, key, tol) {
+  const exact = text.indexOf(key)
+  if (tol <= 0) return exact
+  const L = key.length
+  /* 정확히 맞는 곳이 뒤에 있어도, 그보다 앞에 비슷하게 맞는 곳이 있으면 앞의 것을 쓴다 (출발 · 도착 칸이 화면 맨 위에 있으므로) */
+  const end = exact >= 0 ? exact : text.length
+  for (let i = 0; i + L - tol <= text.length && i < end; i++) {
+    for (let len = L - tol; len <= L + tol; len++) {
+      if (len < 2 || i + len > text.length) continue
+      if (editDist(text.substr(i, len), key) <= tol) return i
+    }
+  }
+  return exact
+}
+
+/* 캡처에 적힌 출발 · 도착 이름의 순서로 상행(출발→도착) / 하행(도착→출발)을 알아낸다. 못 알아내면 null
+   인식이 글자 한두 개를 틀려도(스포츠 → 스포즈) 찾을 수 있게 비슷한 글자열을 찾는다. */
 export function detectDirection(text, origin, dest) {
   const norm = function (v) { return String(v || '').replace(/특별자치시|특별자치도|특별시|광역시/g, '').replace(/[^0-9A-Za-z가-힣]/g, '') }
   const t = norm(text)
-  const key = function (v) { const n = norm(v); return n.length >= 3 ? n.slice(0, Math.min(5, n.length)) : '' }
+  const key = function (v) { const n = norm(v); return n.length >= 3 ? n.slice(0, Math.min(8, n.length)) : '' }
   const ko = key(origin)
   const kd = key(dest)
   if (!ko || !kd || ko === kd) return null
-  const io = t.indexOf(ko)
-  const id = t.indexOf(kd)
+  /* 두 이름이 서로 비슷하면(부산교육청 / 부산교육연수원) 틀린 글자를 허용하지 않는다 */
+  const alike = editDist(ko, kd) <= 3
+  const tolOf = function (k) { return alike ? 0 : Math.floor(k.length / 4) }
+  const io = findNear(t, ko, tolOf(ko))
+  const id = findNear(t, kd, tolOf(kd))
   if (io < 0 || id < 0 || io === id) return null
   return io < id ? 'up' : 'back'
 }

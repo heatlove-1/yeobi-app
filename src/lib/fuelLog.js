@@ -96,14 +96,16 @@ export function fuelRows(log) {
 
 /* 기준단가표에 확인값(검증값 · 직접 저장값)이 있으면 그 기준일의 유가로 한 번 넣어 둔다. 참고값은 넣지 않는다. */
 export function seedFromRates(log, rates) {
-  if (!rates || !isDate(rates.baseDate) || !rates.fuel) return log
+  if (!rates || !rates.fuel) return log
   let next = log
   Object.keys(rates.fuel).forEach(function (t) {
     const f = rates.fuel[t]
     if (!f || !(Number(f.v) > 0)) return
     if (f.src !== 'verified' && f.src !== 'user') return
-    if (fuelOn(next, rates.baseDate, t) > 0) return
-    next = putFuel(next, rates.baseDate, t, f.v, 'base')
+    /* 유종마다 확인일이 따로 있다 (예전 저장값은 표 전체의 기준일) */
+    const d = isDate(f.asOf) ? f.asOf : rates.baseDate
+    if (!isDate(d) || fuelOn(next, d, t) > 0) return
+    next = putFuel(next, d, t, f.v, 'base')
   })
   return next
 }

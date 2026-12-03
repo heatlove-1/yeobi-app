@@ -12,6 +12,7 @@ import { downloadOne, downloadBundle, openPrintView, download, prepareImages } f
 import {
   PLACE_NAMES, estimateDistance,
   loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, lodgeAreaName, autoDays,
+  fuelAsOf, fuelRateNote, syncRatesFromLog,
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
   kakaoSearchUrl, naverSearchUrl, OPINET_URL, OPINET_AVG_URL, compressImage,
   fuelUnits, kakaoRouteUrl, EV_PRICE_URL, H2_PRICE_URL, HIPASS_URL, EX_URL,
@@ -688,7 +689,7 @@ const STEPS = [
   { id: 'out', label: '문서 생성', hint: 'HWPX 다운로드' },
 ]
 
-const RANKS = ['장학관', '장학사', '교육연구관', '교육연구사', '사무관', '주무관', '교장', '교감', '교사', '주사', '주사보']
+const RANKS = ['장학관', '장학사', '교육연구관', '교육연구사', '사무관', '주무관', '교장', '교감', '교사']
 
 /* ============================================================
    App
@@ -824,87 +825,105 @@ export default function App() {
   const [ocr, setOcr] = useState(null)
   const [distHelp, setDistHelp] = useState(false)
 
-  function applyKm(km, target) {
+  /* 캡처 한 장의 거리를 넣는다. 모든 판단은 "지금" 상태로 한다.
+     (여러 장을 연달아 올리면 앞 장의 결과가 반영되기 전의 상태로 판단해 값을 덮어쓰는 일이 없도록)
+     dir : 'up' 상행 · 'back' 하행 · null 이면 올린 순서(첫 장 상행, 둘째 장 하행) · 경유지가 있으면 빈 구간 */
+  function applyCapture(name, km, dir) {
     setS((pv) => {
       const car = Object.assign({}, pv.car)
+      const list = pv.receipts || []
+      const cur = list.filter((x) => x && x.name === name)[0] || {}
+      const others = list.filter((x) => x && x.tag === 'distance' && x.name !== name && x.st === 'ok')
       const viaList = [pv.car.via1, pv.car.via2].filter((v) => String(v || '').trim())
-      let t = target
-      if (t === 'auto') {
-        if (viaList.length) t = 'leg'
-        else if (pv.trip.roundTrip && num(car.distance) > 0 && car.distSource === 'ocr' && !(num(car.distBack) > 0)) t = 'back'
-        else t = 'up'
-      }
+      let t = dir
+      if (viaList.length) t = 'leg'
+      else if (!pv.trip.roundTrip) t = 'up'
+      else if (!t) t = others.some((x) => x.dir === 'up') && !others.some((x) => x.dir === 'back') ? 'back' : 'up'
       if (t === 'leg') {
-        const list = (car.legKm || ['', '', '']).slice()
-        const idx = list.slice(0, viaList.length + 1).findIndex((v) => !(num(v) > 0))
-        list[idx < 0 ? 0 : idx] = km
-        car.legKm = list
+        const legs = (car.legKm || ['', '', '']).slice()
+        const idx = legs.slice(0, viaList.length + 1).findIndex((v) => !(num(v) > 0))
+        legs[idx < 0 ? 0 : idx] = km
+        car.legKm = legs
         car.distSource = 'ocr'
       } else if (t === 'back') {
         car.distBack = km
+        /* 상행을 확인해 준 것(상행 캡처 · 직접 입력 · 저장된 경로)이 없으면 상행도 같은 거리로 채워 둔다 */
+        const upConfirmed = others.some((x) => x.dir === 'up') || ['manual', 'saved', 'api'].indexOf(car.distSource) >= 0
+        if (!upConfirmed) { car.distance = km; car.distSource = 'ocr'; car.upFromBack = true }
       } else {
         car.distance = km
         car.distSource = 'ocr'
+        car.upFromBack = false
+        /* 이 캡처가 하행에 들어가 있었고 다른 하행 캡처가 없으면 하행은 "상행과 같음"으로 되돌린다 */
+        if (cur.dir === 'back' && !others.some((x) => x.dir === 'back')) car.distBack = ''
       }
-      return Object.assign({}, pv, { car: car })
+      const receipts = list.map((x) => (x && x.name === name ? Object.assign({}, x, { km: km, dir: t, st: 'ok', cands: undefined, why: undefined }) : x))
+      return Object.assign({}, pv, { car: car, receipts: receipts })
     })
-    return target
+  }
+
+  /* 캡처에 인식 결과(후보 · 실패)를 적어 둔다 */
+  function markCapture(name, patch) {
+    setS((p) => Object.assign({}, p, {
+      receipts: (p.receipts || []).map((x) => (x && x.name === name ? Object.assign({}, x, patch) : x)),
+    }))
   }
 
   /* 캡처의 쓰임(거리 ↔ 유가)을 바꿔 단다 */
   function retagCapture(name, tag) {
-    setS((p) => Object.assign({}, p, {
-      receipts: (p.receipts || []).map((x) => (x && x.name === name ? Object.assign({}, x, { tag: tag }) : x)),
-    }))
+    markCapture(name, { tag: tag, st: undefined, km: undefined, dir: undefined, cands: undefined })
+  }
+
+  /* 인식은 한 번에 한 장씩 (여러 장을 붙여넣으면 차례로) */
+  const ocrQueue = useRef(Promise.resolve())
+  const [ocrBusy, setOcrBusy] = useState({})        /* { 캡처 이름: 진행률(0~1) · -1 은 차례 대기 } */
+  function queueOcr(name, job) {
+    setOcrBusy((b) => Object.assign({}, b, { [name]: -1 }))
+    const run = () => job().catch(() => {}).then(() => setOcrBusy((b) => { const n = Object.assign({}, b); delete n[name]; return n }))
+    ocrQueue.current = ocrQueue.current.then(run, run)
   }
 
   async function runOcr(dataUrl, name, rerouted) {
-    setOcr({ busy: true, progress: 0, name: name })
+    setOcrBusy((b) => Object.assign({}, b, { [name]: 0 }))
     try {
       const mod = await import('./lib/ocr.js')
       /* 출발지–목적지 추정 거리 : 읽은 값이 터무니없으면(지도 축척 · 구간 거리 등) 자동 입력하지 않으려고 쓴다. 경유지가 있으면 구간 거리라 쓰지 않는다. */
       const hasVia = [s.car.via1, s.car.via2].some((v) => String(v || '').trim())
       const est = hasVia ? null : estimateDistance(s.trip.origin, s.trip.dest)
       const expected = est && est.km > 0 ? est.km : 0
-      const r = await mod.recognizeRoute(dataUrl, (p) => setOcr((o) => (o && o.busy ? Object.assign({}, o, { progress: p }) : o)), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng', { expected: expected })
+      const r = await mod.recognizeRoute(dataUrl, (p) => setOcrBusy((b) => (b[name] === undefined ? b : Object.assign({}, b, { [name]: p }))), s.opt && s.opt.ocrKorean === false ? 'eng' : 'kor+eng', { expected: expected })
       if (!r.kms.length && !rerouted && mod.looksLikeFuelText(r.text)) {
         /* 지도 자리에 오피넷 화면을 붙여넣은 경우 : 유가 캡처로 옮겨 읽는다 */
-        setOcr(null)
         retagCapture(name, 'fuel')
         toast('오피넷 유가 화면으로 보여 유가 캡처로 옮겼습니다.')
-        runFuelOcr(dataUrl, name, true)
+        await runFuelOcr(dataUrl, name, true)
         return
       }
+      if (r.tolls && r.tolls.length) setOcr({ tolls: r.tolls })
       if (!r.kms.length) {
-        setOcr({ busy: false, name: name, kms: [], tolls: r.tolls, error: '캡처에서 거리(km)를 찾지 못했습니다. 길찾기 결과의 "○시간 ○분 · 69.4km" 줄이 보이게 다시 캡처하거나 거리를 직접 입력하세요.' })
+        markCapture(name, { st: 'fail', km: undefined, dir: undefined, cands: undefined, why: '거리(km)를 찾지 못했습니다. "○시간 ○분 · 69.4km" 줄이 보이게 다시 캡처하거나 직접 입력하세요.' })
         setDistHelp(true)
         toast('거리를 읽지 못했습니다. 캡처 방법을 확인하거나 직접 입력하세요.', 'err')
         return
       }
+      const dir = hasVia ? null : mod.detectDirection(r.text, s.trip.origin, s.trip.dest)
       if (r.refined) {
-        /* 캡처 속 출발 · 도착 순서로 상행/하행을 스스로 구분한다 (경유지가 있으면 구간 순서대로) */
-        const dir = hasVia ? null : mod.detectDirection(r.text, s.trip.origin, s.trip.dest)
-        const target = dir === 'back' && !s.trip.roundTrip ? 'auto' : (dir || 'auto')
-        /* 하행(도착→출발) 화면만 올린 경우 : 상행이 아직 확인된 값이 아니면 같은 거리로 채워 둔다 */
-        const upOpen = !(num(s.car.distance) > 0) || s.car.distSource === 'estimate'
-        const both = target === 'back' && upOpen
-        if (both) applyKm(r.kms[0], 'up')
-        applyKm(r.kms[0], target)
-        setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: true })
-        toast(both
-          ? '하행(도착→출발) 화면에서 ' + r.kms[0] + 'km 를 읽었습니다. 상행도 같은 거리로 두었으니, 다르면 상행 화면도 붙여넣으세요.'
-          : '캡처에서 ' + r.kms[0] + 'km 를 인식해 ' + (dir === 'back' && s.trip.roundTrip ? '하행' : dir === 'up' ? '상행' : '거리') + '에 넣었습니다. 화면과 같은지 확인하세요.')
+        /* 캡처 속 출발 · 도착 순서로 상행/하행을 구분해 넣는다. 지도 캡처의 값이 추정값보다 항상 먼저다. */
+        applyCapture(name, r.kms[0], dir)
+        toast('캡처에서 ' + r.kms[0] + 'km 를 읽어 ' + (dir === 'back' && s.trip.roundTrip ? '하행' : dir === 'up' ? '상행' : '거리') + '에 넣었습니다.')
       } else {
-        /* 총 거리라고 확신할 수 없는 값은 자동 입력하지 않는다 */
+        /* 총 거리라고 확신할 수 없는 값은 자동 입력하지 않는다. 구간 거리로 보이는 작은 값은 후보에서도 뺀다. */
+        const max = Math.max.apply(null, r.kms)
+        const cands = r.kms.filter((v) => v >= max * 0.4).slice(0, 3)
         const why = r.why === 'far' && expected
-          ? '읽은 값이 출발지–목적지 추정 거리(약 ' + Math.round(expected) + 'km)와 크게 달라 자동 입력하지 않았습니다.'
-          : '총 거리인지 확실하지 않아 자동 입력하지 않았습니다.'
-        setOcr({ busy: false, name: name, kms: r.kms, tolls: r.tolls, refined: false, why: why })
+          ? '읽은 값이 출발지–목적지 추정 거리(약 ' + Math.round(expected) + 'km)와 크게 달라 자동으로 넣지 않았습니다.'
+          : '총 거리인지 확실하지 않아 자동으로 넣지 않았습니다.'
+        markCapture(name, { st: 'cand', km: undefined, dir: dir || undefined, cands: cands, why: why })
         setDistHelp(true)
-        toast('거리를 확실히 읽지 못했습니다. 후보 값을 확인해 누르거나 직접 입력하세요.', 'err')
+        toast('거리를 확실히 읽지 못했습니다. 캡처 아래의 후보에서 맞는 값을 누르세요.', 'err')
       }
     } catch (e) {
-      setOcr({ busy: false, name: name, kms: [], error: '자동 인식을 쓸 수 없습니다(인터넷 연결 또는 인식 엔진 로드 실패). 거리를 직접 입력하세요.' })
+      markCapture(name, { st: 'fail', why: '자동 인식을 쓸 수 없습니다(인터넷 연결 또는 인식 엔진 로드 실패). 거리를 직접 입력하세요.' })
       toast('자동 인식에 실패했습니다. 거리를 직접 입력하세요.', 'err')
     }
   }
@@ -930,7 +949,7 @@ export default function App() {
           setFuelOcr(null)
           retagCapture(name, 'distance')
           toast('지도 길찾기 화면으로 보여 거리 캡처로 옮겼습니다.')
-          runOcr(dataUrl, name, true)
+          await runOcr(dataUrl, name, true)
           return
         }
         setFuelOcr({ busy: false, name: name, saved: [], cands: [], error: '캡처에서 유가를 찾지 못했습니다. 오피넷 평균판매가격 표(날짜 · 유종 · 가격)가 보이게 다시 캡처하거나 유가를 직접 입력하세요.' })
@@ -967,6 +986,10 @@ export default function App() {
       up('car', { fuelPrice: logPrice, priceAsOf: s.car.baseDate })
     }
   }, [logPrice, s.car.baseDate, s.car.fuelPrice, s.car.priceAsOf, s.car.mode, up])
+
+  /* 기준단가표의 참고값(확인한 적 없는 값)이 그대로 들어가 있는지 */
+  const refFuel = rates.fuel[s.car.fuelType]
+  const refPrice = !(logPrice > 0) && !!refFuel && refFuel.src === 'ref' && num(refFuel.v) > 0 && num(s.car.fuelPrice) === num(refFuel.v)
 
   const backLogPrice = s.trip.roundTrip && dateOnly(s.trip.endAt) && dateOnly(s.trip.endAt) !== dateOnly(s.trip.startAt)
     ? fuelOn(fuelLog, dateOnly(s.trip.endAt), s.car.fuelType) : 0
@@ -1085,7 +1108,7 @@ export default function App() {
     if (!pre) { up('car', { carType: carType }); return }
     up('car', {
       carType: pre.carType, fuelType: pre.fuelType,
-      fuelPrice: pre.fuelPrice, efficiency: pre.efficiency, priceAsOf: rates.baseDate,
+      fuelPrice: pre.fuelPrice, efficiency: pre.efficiency, priceAsOf: pre.baseDate,
     })
     toast(carType + ' 기준단가 적용 · ' + pre.fuelType + ' ' + (pre.fuelPrice > 0 ? pre.fuelPrice + fuelUnits(pre.fuelType).price : '단가 직접 입력') + ', 연비 ' + pre.efficiency + fuelUnits(pre.fuelType).eff)
   }
@@ -1098,7 +1121,8 @@ export default function App() {
 
   function setFuelRate(type, v) {
     const fuel = Object.assign({}, rates.fuel)
-    fuel[type] = { v: num(v), src: 'user' }
+    /* 고친 날이 곧 확인일 — 따로 날짜를 적을 필요가 없다 */
+    fuel[type] = { v: num(v), src: 'user', asOf: today() }
     patchRates({ fuel: fuel })
   }
 
@@ -1109,9 +1133,18 @@ export default function App() {
   }
 
   function restoreRates() {
-    setRates(resetRates())
-    toast('기준단가를 초기값으로 되돌렸습니다.')
+    const base = resetRates()
+    const next = syncRatesFromLog(base, fuelLog)
+    setRates(next)
+    if (next !== base) saveRates(next)
+    toast(next !== base ? '기준단가를 초기값으로 되돌렸습니다. 유가는 날짜별 유가의 최근 값을 따릅니다.' : '기준단가를 초기값으로 되돌렸습니다.')
   }
+
+  /* 기본 유가는 날짜별 유가(오피넷 캡처 · 직접 입력)의 가장 최근 값을 자동으로 따라간다 → 확인일을 손으로 고칠 일이 없다 */
+  useEffect(() => {
+    const next = syncRatesFromLog(rates, fuelLog)
+    if (next !== rates) { setRates(next); saveRates(next) }
+  }, [rates, fuelLog])
 
   /* 차종 기본단가는 최초 1회 자동 적용 (단가 확인일 priceAsOf 기록) */
   useEffect(() => {
@@ -1121,7 +1154,7 @@ export default function App() {
     if (pre) {
       up('car', {
         fuelType: pre.fuelType, fuelPrice: pre.fuelPrice,
-        efficiency: pre.efficiency, priceAsOf: rates.baseDate,
+        efficiency: pre.efficiency, priceAsOf: pre.baseDate,
       })
     }
   }, [s.car.priceAsOf, s.car.baseDate, s.car.fuelPrice, s.car.carType, rates, up])
@@ -1345,13 +1378,14 @@ export default function App() {
           receipts: (p.receipts || []).concat([{ name: label, size: r.size, type: 'image/jpeg', data: r.data, tag: kind }]),
         }))
         if (kind === 'distance' || kind === 'fuel') {
+          /* 올리자마자 '읽는 중' 으로 보이게 한다 (원본을 읽는 동안 빈 카드로 보이지 않도록) */
+          setOcrBusy((b) => Object.assign({}, b, { [label]: -1 }))
           /* 작은 숫자를 읽어야 하므로 줄이기 전 원본으로 인식한다 (너무 크면 줄인 그림으로) */
           let src = r.data
           if (f.size <= 12 * 1024 * 1024) {
             try { src = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(f) }) } catch (e) { src = r.data }
           }
-          if (kind === 'distance') runOcr(src, label)
-          else runFuelOcr(src, label)
+          queueOcr(label, () => (kind === 'distance' ? runOcr(src, label) : runFuelOcr(src, label)))
         }
         toast(isDoc
           ? (kind === 'toll' ? '통행료' : '승차권') + ' 영수증을 추가했습니다. 문서 끝 증빙자료에 그림으로 들어갑니다.'
@@ -1470,8 +1504,8 @@ export default function App() {
     const t = s.car.fuelType
     if (!t || !num(s.car.fuelPrice)) { toast('유종과 유가를 먼저 입력하세요.', 'err'); return }
     const fuel = Object.assign({}, rates.fuel)
-    fuel[t] = { v: num(s.car.fuelPrice), src: 'user' }
-    patchRates({ fuel: fuel, baseDate: s.car.baseDate || today() })
+    fuel[t] = { v: num(s.car.fuelPrice), src: 'user', asOf: s.car.baseDate || today() }
+    patchRates({ fuel: fuel })
     up('car', { priceAsOf: s.car.baseDate || today() })
     toast(t + ' ' + won(s.car.fuelPrice) + fuelUnits(t).price + ' 을 기준단가표에 저장했습니다.')
   }
@@ -1632,7 +1666,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.4.1</span>
+          <span className="brand__ver">v7.5</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -1871,15 +1905,22 @@ export default function App() {
                   ) : null}
 
                   <div className="distresult">
-                    <div><span>상행</span><b>{num(s.car.distance)}km</b></div>
+                    <div><span>상행 (출발→도착)</span><b>{num(s.car.distance)}km</b>
+                      <em>{s.car.distSource === 'ocr' ? (s.car.upFromBack ? '하행 캡처 값으로 채움' : '지도 캡처') : distLabel(s.car.distSource)}</em></div>
                     {s.trip.roundTrip ? (
-                      <div><span>하행</span><b>{num(s.car.distBack) > 0 ? num(s.car.distBack) : num(s.car.distance)}km{num(s.car.distBack) > 0 ? '' : ' (상행과 같음)'}</b></div>
+                      <div><span>하행 (도착→출발)</span><b>{num(s.car.distBack) > 0 ? num(s.car.distBack) : num(s.car.distance)}km</b>
+                        <em>{num(s.car.distBack) > 0
+                          ? ((s.receipts || []).some((r) => r.tag === 'distance' && r.st === 'ok' && r.dir === 'back') ? '지도 캡처' : '직접 입력')
+                          : '상행과 같음'}</em></div>
                     ) : null}
-                    <div><span>총 운행거리</span><b>{c.dist}km</b></div>
-                    <div><span>출처</span><b>{distLabel(s.car.distSource)}</b></div>
+                    <div><span>총 운행거리</span><b>{c.dist}km</b><em>{s.trip.roundTrip ? '상행 + 하행' : '편도'}</em></div>
                   </div>
                   {s.car.distSource === 'estimate' ? (
-                    <Note kind="warn">지금 거리는 지역명으로 계산한 <strong>추정값</strong>입니다. 아래 ①②로 지도 캡처를 올리면 정확한 거리로 바뀝니다.</Note>
+                    <Note kind="warn">지금 거리는 지역명으로 계산한 <strong>추정값</strong>입니다. 아래 ①②로 지도 캡처를 올리면 캡처의 거리로 바뀝니다.</Note>
+                  ) : s.car.distSource === 'ocr' && s.car.upFromBack && s.trip.roundTrip ? (
+                    <Note>하행(도착→출발) 화면만 올라와 상행도 같은 거리로 채웠습니다. <strong>상행 화면</strong>도 올리면 상행은 그 캡처의 거리로 바뀝니다.</Note>
+                  ) : s.car.distSource === 'ocr' && s.trip.roundTrip && !(num(s.car.distBack) > 0) ? (
+                    <Note>상행 캡처의 거리를 하행에도 같게 썼습니다. <strong>하행 화면</strong>도 올리면 하행은 그 캡처의 거리로 바뀝니다.</Note>
                   ) : null}
 
                   <div className="subhead">① 지도에서 자동차 길찾기 열기 (출발 · 도착이 자동 입력됩니다)</div>
@@ -1908,29 +1949,7 @@ export default function App() {
                   </div>
                   <input ref={distRef} type="file" multiple accept="image/*" className="sr-only"
                     onChange={(e) => { addCapture('distance', e.target.files); e.target.value = '' }} />
-                  {ocr ? (
-                    <Note kind={ocr.error ? 'warn' : 'accent'}>
-                      {ocr.busy ? (
-                        <>캡처에서 거리를 읽는 중… {Math.round((ocr.progress || 0) * 100)}% <span className="help">(처음 한 번은 인식 엔진을 내려받느라 시간이 걸립니다 · 이미지는 외부로 전송되지 않습니다)</span></>
-                      ) : ocr.error ? ocr.error : (
-                        <>
-                          {ocr.refined ? <><strong>인식된 거리</strong> — 첫 값은 이미 자동 입력되었습니다. 다른 값을 쓰려면 눌러서 넣으세요.</> : <><strong>확인이 필요한 후보</strong> — {ocr.why || '자동 입력하지 않았습니다.'} 캡처와 비교해 맞는 값만 눌러서 넣거나 직접 입력하세요.</>}
-                          <div className="actions" style={{ marginTop: 6 }}>
-                            {ocr.kms.map((k) => (
-                              <span key={k} className="inline" style={{ gap: 4 }}>
-                                <b>{k}km</b>
-                                <button type="button" className="btn btn--sm" onClick={() => { applyKm(k, 'up'); toast(k + 'km 를 상행 거리로 넣었습니다.') }}>상행</button>
-                                {s.trip.roundTrip ? (
-                                  <button type="button" className="btn btn--sm btn--ghost" onClick={() => { applyKm(k, 'back'); toast(k + 'km 를 하행 거리로 넣었습니다.') }}>하행</button>
-                                ) : null}
-                              </span>
-                            ))}
-                          </div>
-                        </>
-                      )}
-                    </Note>
-                  ) : null}
-                  {ocr && !ocr.busy && ocr.tolls && ocr.tolls.length ? (
+                  {ocr && ocr.tolls && ocr.tolls.length ? (
                     <Note>
                       <strong>지도에 표시된 통행료</strong> {ocr.tolls.map((v) => won(v) + '원').join(' · ')} (예상 요금 · 실제 영수증과 다를 수 있음)
                       <div className="actions" style={{ marginTop: 6 }}>
@@ -1946,21 +1965,58 @@ export default function App() {
                     </Note>
                   ) : null}
                   {(s.receipts || []).some((r) => r.tag === 'distance') ? (
-                    <div className="thumbs">
+                    <div className="caps">
                       {s.receipts.map((r, i) => r.tag === 'distance' ? (
-                        <div className="thumb" key={i}>
-                          <div className="thumb__img"><img src={r.data} alt={r.name} /></div>
-                          <div className="thumb__meta">
-                            <span className="thumb__name" title={r.name}>{r.name}</span>
-                            <span className="thumb__size">{fileSize(r.size)}</span>
+                        <div className="cap" key={i}>
+                          <div className="cap__img"><img src={r.data} alt={r.name} /></div>
+                          <div className="cap__body">
+                            {ocrBusy[r.name] !== undefined ? (
+                              <div className="capres capres--busy">
+                                {ocrBusy[r.name] < 0 ? '앞 캡처를 읽는 중 · 차례를 기다립니다' : '거리를 읽는 중… ' + Math.round((ocrBusy[r.name] || 0) * 100) + '%'}
+                                <span className="help">처음 한 번은 인식 데이터를 내려받느라 시간이 걸립니다. 이미지는 외부로 전송되지 않습니다.</span>
+                              </div>
+                            ) : r.st === 'ok' ? (
+                              <div className="capres capres--ok">
+                                <b>{r.dir === 'back' ? '하행' : r.dir === 'leg' ? '구간' : '상행'} {r.km}km</b>
+                                <span>이 캡처에서 읽어 넣었습니다{r.dir === 'back' && s.car.upFromBack ? ' · 상행도 같은 값으로 채움' : ''}</span>
+                              </div>
+                            ) : r.st === 'cand' ? (
+                              <div className="capres capres--warn">
+                                <b>확인 필요</b>
+                                <span>{r.why} 캡처와 비교해 맞는 값을 누르세요.</span>
+                                {(r.cands || []).map((k) => (
+                                  <span key={k} className="chips">
+                                    <b>{k}km</b>
+                                    <button type="button" className="btn btn--sm" onClick={() => applyCapture(r.name, k, 'up')}>상행에 넣기</button>
+                                    {s.trip.roundTrip ? <button type="button" className="btn btn--sm" onClick={() => applyCapture(r.name, k, 'back')}>하행에 넣기</button> : null}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : r.st === 'fail' ? (
+                              <div className="capres capres--warn">
+                                <b>읽지 못함</b>
+                                <span>{r.why}</span>
+                                <button type="button" className="linkbtn" onClick={() => setDistHelp(true)}>캡처 방법 보기</button>
+                              </div>
+                            ) : (
+                              <div className="capres"><span>거리 확인용 캡처</span></div>
+                            )}
+                            <div className="cap__foot">
+                              <span className="thumb__size" title={r.name}>{fileSize(r.size)}</span>
+                              <span className="chips" style={{ marginTop: 0 }}>
+                                {r.st === 'ok' && s.trip.roundTrip && r.dir !== 'leg' && ocrBusy[r.name] === undefined ? (
+                                  <button type="button" className="btn btn--sm" onClick={() => applyCapture(r.name, r.km, r.dir === 'back' ? 'up' : 'back')}>
+                                    {r.dir === 'back' ? '상행 화면이면 누르기' : '하행 화면이면 누르기'}
+                                  </button>
+                                ) : null}
+                                <button type="button" className="btn btn--sm btn--ghost" onClick={() => delReceipt(i)}>삭제</button>
+                              </span>
+                            </div>
                           </div>
-                          <button type="button" className="btn btn--sm btn--ghost" onClick={() => delReceipt(i)}>삭제</button>
                         </div>
                       ) : null)}
                     </div>
                   ) : null}
-
-                  
 
                   <details className="adv">
                     <summary>거리 직접 수정 · 경유지 · 지도 API (필요할 때만 열기)</summary>
@@ -2092,7 +2148,7 @@ export default function App() {
                     </Field>
                     <Field label="유종" span={3}>
                       <Select value={s.car.fuelType}
-                        onChange={(v) => up('car', { fuelType: v, fuelPrice: rates.fuel[v] ? rates.fuel[v].v : num(s.car.fuelPrice), priceAsOf: rates.baseDate })}
+                        onChange={(v) => up('car', { fuelType: v, fuelPrice: rates.fuel[v] ? rates.fuel[v].v : num(s.car.fuelPrice), priceAsOf: fuelAsOf(rates, v) })}
                         options={FUEL_TYPES} />
                     </Field>
                     <Field label="운전자" span={4} hint="산출내역에 기재됩니다.">
@@ -2116,6 +2172,7 @@ export default function App() {
                         <Field label={fuelUnits(s.car.fuelType).name} span={4}
                           hint={logPrice > 0 ? s.car.baseDate + ' 저장값 자동 입력'
                             : (s.car.fuelType === '전기' || s.car.fuelType === '수소') ? '전기 · 수소는 충전 단가를 직접 입력'
+                            : refPrice ? '확인한 적 없는 참고값 · 기준일 유가를 넣으세요'
                             : (s.car.priceAsOf && s.car.priceAsOf !== s.car.baseDate ? s.car.priceAsOf + ' 확인값 · 기준일 유가 아님' : '기준단가표 · ' + (s.car.fuelType || ''))}>
                           <Price value={num(s.car.fuelPrice)} onChange={setFuelPrice} unit={fuelUnits(s.car.fuelType).price} />
                         </Field>
@@ -2355,9 +2412,6 @@ export default function App() {
                 right={<button className="btn btn--sm btn--ghost" onClick={restoreRates}>초기값 복원</button>}
               >
                 <div className="grid">
-                  <Field label="단가 확인일" span={4} hint="아래 기본 유가를 확인한 날짜">
-                    <Text type="date" value={rates.baseDate} onChange={(v) => patchRates({ baseDate: v })} />
-                  </Field>
                   <Field label="km당 단가" span={4}>
                     <Money value={num(rates.unitRate)} onChange={(v) => patchRates({ unitRate: num(v) })} unit="원/km" />
                   </Field>
@@ -2365,11 +2419,15 @@ export default function App() {
                     <Money value={num(rates.daily)} onChange={(v) => patchRates({ daily: num(v) })} />
                   </Field>
 
-                  <div className="c12"><div className="subhead">유종별 유가</div></div>
+                  <div className="c12">
+                    <div className="subhead">유종별 유가</div>
+                    <p className="ratenote">
+                      확인일은 자동으로 바뀝니다. 값을 고치면 <b>오늘({today()})</b>로, 오른쪽 <b>날짜별 유가</b>에 오피넷 캡처를 넣으면 <b>가장 최근 날짜의 값</b>으로 바뀝니다.
+                    </p>
+                  </div>
                   {FUEL_TYPES.map((f) => (
-                    <Field key={f} label={f} span={4}
-                      hint={rates.fuel[f].src === 'verified' ? '첨부 산출내역 값' : rates.fuel[f].src === 'user' ? '직접 수정' : '참고 기본값'}>
-                      <Decimal value={rates.fuel[f].v} onChange={(v) => setFuelRate(f, v)} unit={fuelUnits(f).price} />
+                    <Field key={f} label={f} span={4} hint={fuelRateNote(rates, f)}>
+                      <Price value={num(rates.fuel[f].v)} onChange={(v) => setFuelRate(f, v)} unit={fuelUnits(f).price} />
                     </Field>
                   ))}
 
@@ -2377,7 +2435,7 @@ export default function App() {
                   {CAR_TYPES.map((k) => (
                     <Field key={k} label={k} span={4}
                       hint={rates.car[k].src === 'verified' ? '첨부 산출내역 값' : rates.car[k].src === 'user' ? '직접 수정' : '참고 기본값'}>
-                      <Decimal value={rates.car[k].eff} onChange={(v) => setEffRate(k, v)} unit={fuelUnits(rates.car[k].fuel).eff} />
+                      <Price value={num(rates.car[k].eff)} onChange={(v) => setEffRate(k, v)} unit={fuelUnits(rates.car[k].fuel).eff} />
                     </Field>
                   ))}
                 </div>

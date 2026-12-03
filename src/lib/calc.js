@@ -24,7 +24,7 @@ export const DEFAULTS = {
     mode: 'efficiency', toll: 0, parking: 0,
     tollItems: [], parkItems: [], driver: '', fuelPrice2: '',
     /* 경유지(최대 2) · 구간별 거리(상행) · 하행 거리(비우면 상행과 같음) */
-    via1: '', via2: '', legKm: ['', '', ''], distBack: '',
+    via1: '', via2: '', legKm: ['', '', ''], distBack: '', upFromBack: false,
   },
   fare: { items: [], publicFare: 0, fareNote: '', note: '' },
   /* fare.items = 운임 내역 행 : { date, mode, from, to, grade, amount, note, card } */

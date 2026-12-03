@@ -178,7 +178,7 @@ export function estimateDistance(origin, dest) {
 export const RATE_DEFAULTS = {
   baseDate: '2026-03-20',
   fuel: {
-    '경유': { v: 1817.68, src: 'verified' },
+    '경유': { v: 1817.68, src: 'verified', asOf: '2026-03-20' },
     '휘발유': { v: 1650, src: 'ref' },
     'LPG': { v: 1050, src: 'ref' },
     /* 전기·수소는 충전 단가를 직접 입력 (전기 원/kWh · 수소 원/kg) */
@@ -224,7 +224,15 @@ export function loadRates() {
   if (saved.baseDate) base.baseDate = saved.baseDate
   if (saved.fuel) {
     Object.keys(base.fuel).forEach(function (k) {
-      if (saved.fuel[k] && saved.fuel[k].v !== undefined) base.fuel[k] = saved.fuel[k]
+      const f = saved.fuel[k]
+      if (!f || f.v === undefined) return
+      const next = Object.assign({}, f)
+      /* v7.4 까지는 확인일이 표 전체에 하나였다 → 확인된 값(첨부 산출내역 · 직접 수정)에만 그 날짜를 물려준다 */
+      if (!isDay(next.asOf)) {
+        if (next.src === 'verified' || next.src === 'user') next.asOf = isDay(saved.baseDate) ? saved.baseDate : RATE_DEFAULTS.baseDate
+        else delete next.asOf
+      }
+      base.fuel[k] = next
     })
   }
   if (saved.car) {
@@ -264,8 +272,69 @@ export function carPreset(rates, carType) {
     fuelType: c.fuel,
     fuelPrice: f ? f.v : 0,
     efficiency: c.eff,
-    baseDate: rates.baseDate,
+    baseDate: fuelAsOf(rates, c.fuel),
   }
+}
+
+/* ---------- 기본 유가의 확인일 (유종마다 따로, 자동으로 바뀐다) ----------
+   - 표에서 값을 고치면 그날(오늘)
+   - 날짜별 유가(오피넷 캡처 · 직접 입력)에 더 최근 값이 생기면 그 날짜와 값
+   - 한 번도 확인하지 않은 참고값은 확인일이 없다 */
+function isDay(d) { return /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) }
+
+/* 유가 칸에 '이 값은 언제 값인지' 적어 둘 날짜. 참고값은 확인일이 없으므로 표의 예전 기준일을 쓴다(기준일과 달라 경고가 뜬다). */
+export function fuelAsOf(rates, type) {
+  const f = rates && rates.fuel ? rates.fuel[type] : null
+  if (f && isDay(f.asOf)) return f.asOf
+  return (rates && isDay(rates.baseDate)) ? rates.baseDate : RATE_DEFAULTS.baseDate
+}
+
+/* 화면에 보여 줄 한 줄 : '2026-12-03 직접 수정' */
+export function fuelRateNote(rates, type) {
+  const f = rates && rates.fuel ? rates.fuel[type] : null
+  if (!f) return ''
+  if (!(Number(f.v) > 0)) return '직접 입력'
+  const d = isDay(f.asOf) ? f.asOf + ' ' : ''
+  if (f.src === 'log') return d + '날짜별 유가에서 자동'
+  if (f.src === 'user') return d + '직접 수정'
+  if (f.src === 'verified') return d + '첨부 산출내역 값'
+  return '참고값 · 확인한 적 없음'
+}
+
+function newestOf(log, type) {
+  let best = null
+  Object.keys(log || {}).forEach(function (d) {
+    if (!isDay(d)) return
+    const e = log[d]
+    const v = e && e.p ? Number(e.p[type]) : 0
+    if (v > 0 && (!best || d > best.date)) best = { date: d, v: v }
+  })
+  return best
+}
+
+/* 날짜별 유가에 기본 유가보다 최근 값이 있으면 기본 유가를 그 값 · 그 날짜로 바꾼다.
+   바뀐 것이 없으면 받은 객체를 그대로 돌려준다. */
+export function syncRatesFromLog(rates, log) {
+  if (!rates || !rates.fuel) return rates
+  let fuel = null
+  Object.keys(rates.fuel).forEach(function (t) {
+    const cur = rates.fuel[t] || {}
+    const top = newestOf(log, t)
+    let next = null
+    if (top) {
+      const newer = !isDay(cur.asOf) || top.date > cur.asOf
+      const mirror = cur.src === 'log' && (top.date !== cur.asOf || top.v !== Number(cur.v))
+      if (newer || mirror) next = { v: top.v, src: 'log', asOf: top.date }
+    } else if (cur.src === 'log') {
+      /* 날짜별 유가를 모두 지웠으면 처음 값으로 */
+      next = Object.assign({}, RATE_DEFAULTS.fuel[t] || { v: 0, src: 'ref' })
+    }
+    if (next && !(Number(next.v) === Number(cur.v) && next.src === cur.src && next.asOf === cur.asOf)) {
+      fuel = fuel || Object.assign({}, rates.fuel)
+      fuel[t] = next
+    }
+  })
+  return fuel ? Object.assign({}, rates, { fuel: fuel }) : rates
 }
 
 /* 숙박비 상한 지역 (공무원 여비 규정 별표 2 : 서울특별시 · 광역시 · 그 밖의 지역)
