@@ -1,6 +1,7 @@
 {
   "name": "yeobi-app",
-  "version": "7.5.4",
+  "version": "7.5.5",
+  "author": "SmartVibe",
   "private": true,
   "type": "module",
   "scripts": {

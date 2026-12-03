@@ -1815,7 +1815,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.5.4</span>
+          <span className="brand__ver">v7.5.5</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -1829,6 +1829,8 @@ export default function App() {
         <button className="btn btn--sm" onClick={() => out('bundle')} disabled={busy === 'bundle'}>
           {busy === 'bundle' ? '생성 중…' : '전체 다운로드'}
         </button>
+        {/* 만든이 표시 (화면 오른쪽 위) */}
+        <span className="madeby" title="이 프로그램을 만든 사람">Made by <b>SmartVibe</b></span>
       </header>
 
       <div className="shell">
@@ -3205,6 +3207,9 @@ export default function App() {
           </Card>
         </aside>
       </div>
+
+      {/* 만든이 표시 : 창이 좁아 위쪽 표시가 숨겨져도 화면 맨 아래에는 항상 남는다 */}
+      <footer className="appfoot">Made by <b>SmartVibe</b></footer>
       {ratesOpen ? (
         <Modal title="기준단가표" sub="자동 입력에 쓰이는 기본값 · 이 컴퓨터에만 저장 · 고치면 바로 저장됩니다" onClose={closeRates}
           right={<button className="btn btn--sm btn--ghost" onClick={restoreRates}>초기값 복원</button>}>
