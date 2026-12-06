@@ -372,6 +372,52 @@ export function autoDays(startAt, endAt) {
 
 
 /* ============================================================
+   출장 시각 → 날짜별 식사시간대 포함 여부 → 식비 감액 비율 · 사유
+   자체 여비 지침을 엄격히 적용하는 기관용. 아침 · 점심 · 저녁 식사시간대가 출장 시간에 들어가면 식비를 지급한다.
+   ============================================================ */
+
+export const MEAL_TIMES_DEFAULT = [
+  { name: '아침', from: '07:00', to: '08:00' },
+  { name: '점심', from: '12:00', to: '13:00' },
+  { name: '저녁', from: '17:00', to: '18:00' },
+]
+
+function toMin(t, fallback) {
+  const m = String(t || '').match(/^(\d{1,2}):(\d{2})$/)
+  return m ? Number(m[1]) * 60 + Number(m[2]) : fallback
+}
+
+/* 날짜별 결과 : [{ n: 지급 끼니 수, ratio: '2/3', missing: ['저녁'], why: '출장시간상 저녁 제외' }]
+   mode : 'contain' = 식사시간대 전체가 출장 시간 안에 있어야 포함 / 'overlap' = 조금이라도 겹치면 포함
+   시각이 비어 있으면 시작일은 00:00, 종료일은 24:00 으로 본다. */
+export function mealByDays(startAt, endAt, times, mode) {
+  const ad = autoDays(startAt, endAt)
+  if (!ad) return null
+  const list = (Array.isArray(times) && times.length ? times : MEAL_TIMES_DEFAULT).map(function (t, i) {
+    const d = MEAL_TIMES_DEFAULT[i] || {}
+    return { name: t.name || d.name || ('식사' + (i + 1)), from: toMin(t.from, toMin(d.from, 0)), to: toMin(t.to, toMin(d.to, 0)) }
+  })
+  const st = String(startAt || '').length >= 16 ? toMin(String(startAt).slice(11, 16), 0) : 0
+  const en = String(endAt || startAt || '').length >= 16 ? toMin(String(endAt || startAt).slice(11, 16), 1440) : 1440
+  const out = []
+  for (let i = 0; i < ad.days; i++) {
+    const a = i === 0 ? st : 0
+    const b = i === ad.days - 1 ? en : 1440
+    const missing = []
+    list.forEach(function (t) {
+      const inside = mode === 'overlap' ? (a < t.to && b > t.from) : (a <= t.from && b >= t.to)
+      if (!inside) missing.push(t.name)
+    })
+    const n = list.length - missing.length
+    const ratio = n >= list.length ? '1/1' : (n <= 0 ? '0/1' : n + '/' + list.length)
+    const why = ratio === '1/1' ? '' : (n <= 0 ? '출장시간 중 식사시간대 없음' : '출장시간상 ' + missing.join('·') + ' 제외')
+    out.push({ n: n, ratio: ratio, missing: missing, why: why, total: list.length })
+  }
+  return out
+}
+
+
+/* ============================================================
    지도 링크 · 유가 확인 링크 · 캡처 이미지 압축 (API 키 불필요)
    ============================================================ */
 

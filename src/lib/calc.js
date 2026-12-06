@@ -37,6 +37,11 @@ export const DEFAULTS = {
     dailyRate: 25000, dailyDays: 1, dailyRatio: '1/1', dailyNote: '', dailyCard: false,
     /* 일별 감액 : 날마다 다르면 ByDay = true, Each 에 날짜순으로 감액을 적는다 (2일 이상일 때만) */
     mealByDay: false, mealEach: [], dailyByDay: false, dailyEach: [],
+    /* 감액 사유(비고에 적는 문구). 비워 두면 비율에 맞는 기본 문구를 쓴다. 날마다 다르면 EachWhy 에 날짜순으로 */
+    mealWhy: '', mealEachWhy: [], dailyWhy: '', dailyEachWhy: [],
+    /* 출장 시각과 식사시간대(아침 · 점심 · 저녁)로 식비 감액을 자동으로 정한다. mealMode : contain(전체 포함) | overlap(일부라도 겹침) */
+    mealAuto: true, mealMode: 'contain',
+    mealTimes: [{ name: '아침', from: '07:00', to: '08:00' }, { name: '점심', from: '12:00', to: '13:00' }, { name: '저녁', from: '17:00', to: '18:00' }],
     etc: 0, etcNote: '',
     cardClaim: 0, deductPrepaid: 0,
   },
@@ -210,6 +215,21 @@ export function ratioOptions(kind, current) {
   return list
 }
 
+/* 사유 입력칸에서 고를 수 있는 예시 (직접 써도 된다) */
+export const WHY_PRESETS = {
+  meal: {
+    '2/3': ['출장시간상 저녁 제외', '출장시간상 점심 제외', '출장시간상 아침 제외', '1식 제공받음'],
+    '1/3': ['출장시간상 아침·점심 제외', '출장시간상 점심·저녁 제외', '출장시간상 아침·저녁 제외', '2식 제공받음'],
+    '0/1': ['식사 모두 제공', '출장시간 중 식사시간대 없음'],
+  },
+  daily: {},
+  lodge: {},
+}
+export function whyPresets(kind, v) {
+  const k = WHY_PRESETS[kind] || {}
+  return k[String(v || '1/1')] || []
+}
+
 /* 문서 비고에 쓰는 감액 사유 */
 export function ratioWhy(kind, v) {
   const cur = String(v || '1/1')
@@ -228,22 +248,29 @@ export function ratioPlan(allow, kind) {
   const can = Number.isInteger(days) && days >= 2 && days <= 60
   const byDay = can && !!a[kind + 'ByDay']
   const each = []
+  const eachWhy = []
   const groups = []
   if (byDay) {
     const saved = Array.isArray(a[kind + 'Each']) ? a[kind + 'Each'] : []
+    const savedWhy = Array.isArray(a[kind + 'EachWhy']) ? a[kind + 'EachWhy'] : []
     for (let i = 0; i < days; i++) {
       const r = String(saved[i] || base)
+      /* 전액(1/1)에는 사유가 없다 */
+      const w = r === '1/1' ? '' : String(savedWhy[i] || '').trim()
       each.push(r)
-      let g = groups.filter(function (x) { return x.ratio === r })[0]
-      if (!g) { g = { ratio: r, days: [], n: 0 }; groups.push(g) }
+      eachWhy.push(w)
+      /* 비율과 사유가 모두 같은 날끼리 묶는다 (금액은 비율만으로 정해진다) */
+      let g = groups.filter(function (x) { return x.ratio === r && x.why === w })[0]
+      if (!g) { g = { ratio: r, why: w, days: [], n: 0 }; groups.push(g) }
       g.days.push(i + 1)
       g.n += 1
     }
   }
   return {
-    can: can, byDay: byDay, mixed: groups.length > 1, each: each, groups: groups, days: days,
+    can: can, byDay: byDay, mixed: groups.length > 1, each: each, eachWhy: eachWhy, groups: groups, days: days,
     /* 일별로 골랐어도 모두 같은 값이면 반복과 같다 */
     ratio: byDay && groups.length === 1 ? groups[0].ratio : base,
+    why: byDay && groups.length === 1 ? groups[0].why : (base === '1/1' ? '' : String(a[kind + 'Why'] || '').trim()),
   }
 }
 
@@ -265,8 +292,15 @@ export function dayLabel(days) {
 export function planFormula(rate, days, unit, plan, sep) {
   const x = sep === undefined ? ' × ' : sep
   if (plan && plan.mixed) {
-    return plan.groups.map(function (g) {
-      return won(rate) + '원' + x + g.n + unit + (g.ratio !== '1/1' ? x + g.ratio : '')
+    /* 비율이 같은 날은 합쳐서 한 항으로 (사유만 다른 날이 따로 나오지 않게) */
+    const order = []
+    const cnt = {}
+    plan.groups.forEach(function (g) {
+      if (cnt[g.ratio] === undefined) { cnt[g.ratio] = 0; order.push(g.ratio) }
+      cnt[g.ratio] += g.n
+    })
+    return order.map(function (r) {
+      return won(rate) + '원' + x + cnt[r] + unit + (r !== '1/1' ? x + r : '')
     }).join(' + ')
   }
   const r = plan ? plan.ratio : '1/1'
@@ -453,7 +487,10 @@ export function compute(s) {
   /* 날마다 다르면 같은 감액끼리 묶어 계산해 더한다 (모두 같으면 반복 계산과 같은 금액이 된다) */
   const planRaw = function (rate, days, plan, r) {
     if (!plan.mixed) return floor10(num(rate) * num(days) * r)
-    return plan.groups.reduce(function (sum, g) { return sum + floor10(num(rate) * g.n * parseRatio(g.ratio)) }, 0)
+    /* 금액은 비율이 같은 날끼리 합쳐서 계산한다 (사유만 다른 날을 따로 계산해 절사하면 10원 단위가 어긋날 수 있다) */
+    const byRatio = {}
+    plan.groups.forEach(function (g) { byRatio[g.ratio] = (byRatio[g.ratio] || 0) + g.n })
+    return Object.keys(byRatio).reduce(function (sum, k) { return sum + floor10(num(rate) * byRatio[k] * parseRatio(k)) }, 0)
   }
 
   /* 숙박비 : 상한액(단가 × 박수) 안에서 실제 숙박요금(영수증)이 있으면 그 금액, 없으면 상한액 */

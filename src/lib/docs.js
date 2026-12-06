@@ -64,7 +64,10 @@ const IMG_MAX_W = 38000
 const IMG_MAX_H = 50000
 
 /* 감액 사유 문구. 비고에 이미 그 비율(예: 1/2)이 적혀 있으면 사유를 되풀이하지 않는다. */
-function whyOf(kind, ratio, note) {
+function whyOf(kind, ratio, note, custom) {
+  /* 직접 고르거나 적은 사유가 있으면 그것을 그대로 쓴다 */
+  const c = String(custom || '').trim()
+  if (c) return c
   const w = ratioWhy(kind, ratio)
   if (!w) return ''
   return String(note || '').indexOf(String(ratio)) >= 0 ? '' : w
@@ -76,13 +79,13 @@ function planRemarks(kind, plan, ratio, note, applied) {
   if (plan && plan.mixed) {
     return plan.groups.map(function (g) {
       if (g.ratio === '1/1') return dayLabel(g.days) + ' 전액'
-      const why = whyOf(kind, g.ratio, note)
+      const why = whyOf(kind, g.ratio, note, g.why)
       return dayLabel(g.days) + ' × ' + g.ratio + (why ? ' (' + why + ')' : '')
     })
   }
   const rl = ratioLabel(ratio)
   if (!rl || applied) return []
-  const why = whyOf(kind, ratio, note)
+  const why = whyOf(kind, ratio, note, plan && plan.why)
   return ['× ' + rl + (why ? ' (' + why + ')' : '')]
 }
 
@@ -336,10 +339,10 @@ function detailLines(s, c) {
       /* 날마다 다른 경우 : 감액한 날과 사유를 날짜순으로 */
       plan.groups.forEach(function (g) {
         if (g.ratio === '1/1') return
-        const w = whyOf(kindOf(name), g.ratio, note)
+        const w = whyOf(kindOf(name), g.ratio, note, g.why)
         why.push(dayLabel(g.days) + ' ' + g.ratio + (w ? ' ' + w : ''))
       })
-    } else if (r !== '1/1' && whyOf(kindOf(name), r, note)) why.push(whyOf(kindOf(name), r, note))
+    } else if (r !== '1/1' && whyOf(kindOf(name), r, note, plan && plan.why)) why.push(whyOf(kindOf(name), r, note, plan && plan.why))
     if (card) why.push('법인카드 일괄결제로 청구액 0원')
     if (String(note || '').trim()) why.push(String(note).trim())
     if (why.length) t += '  \u203b ' + why.join(' / ')

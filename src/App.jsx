@@ -6,12 +6,12 @@ import {
   isSharedMode, setSharedMode, wipeAllData,
   fetchDistanceKakao, fileSize,
   TRANSPORTS, transportMeta, transportKind,
-  RATIOS, ratioOptions, dateOnly, planFormula,
+  RATIOS, ratioOptions, dateOnly, planFormula, whyPresets, ratioWhy,
 } from './lib/calc.js'
 import { downloadOne, downloadBundle, openPrintView, download, prepareImages } from './lib/docs.js'
 import {
   PLACE_NAMES, estimateDistance,
-  loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, lodgeAreaName, autoDays,
+  loadRates, saveRates, resetRates, carPreset, lodgeAreaOf, lodgeAreaName, autoDays, mealByDays, MEAL_TIMES_DEFAULT,
   fuelAsOf, fuelRateNote, syncRatesFromLog, PRICE_REF, RATE_DEFAULTS,
   CAR_TYPES, FUEL_TYPES, LODGE_AREAS,
   kakaoSearchUrl, naverSearchUrl, OPINET_URL, OPINET_AVG_URL, compressImage,
@@ -575,9 +575,25 @@ function Items({ items, onAdd, onSet, onDel, label, ph }) {
 }
 
 
+/* 감액 사유 입력 : 예시를 고르거나 직접 쓴다. 비워 두면 기본 문구(예: '1식 제공')가 비고에 적힌다. */
+function WhyInput({ kind, ratio, value, onChange }) {
+  const id = 'why-' + kind + '-' + String(ratio).replace('/', '_')
+  const presets = whyPresets(kind, ratio)
+  return (
+    <>
+      <input className="input why__input" list={id} value={value || ''}
+        placeholder={'비워 두면 \u201c' + (ratioWhy(kind, ratio) || '사유 없음') + '\u201d'}
+        onChange={(e) => onChange(e.target.value)} />
+      <datalist id={id}>
+        {presets.map((p) => <option key={p} value={p} />)}
+      </datalist>
+    </>
+  )
+}
+
 /* 정액 여비 한 줄.
    plan(식비 · 일비)이 있으면 2일 이상일 때 감액을 '매일 같게(반복)' 또는 '일별로 다르게' 고를 수 있다. */
-function AllowRow({ kind, name, unit, days, rate, ratio, claim, card, onDays, onRate, onRatio, onCard, plan, dayNames, onByDay, onEach }) {
+function AllowRow({ kind, name, unit, days, rate, ratio, why, claim, card, onDays, onRate, onRatio, onCard, plan, dayNames, onByDay, onEach, onWhy, onEachWhy }) {
   const can = !!(plan && plan.can && onByDay)
   const byDay = can && plan.byDay
   return (
@@ -614,6 +630,12 @@ function AllowRow({ kind, name, unit, days, rate, ratio, claim, card, onDays, on
           title="법인카드 일괄결제 — 청구액 0원 처리"
           onClick={() => onCard(!card)}>{card ? '카드' : '개인'}</button>
       </div>
+      {!byDay && kind !== 'lodge' && (ratio || '1/1') !== '1/1' && onWhy ? (
+        <div className="whyrow">
+          <span className="whyrow__q">비고 사유</span>
+          <WhyInput kind={kind} ratio={ratio} value={why} onChange={onWhy} />
+        </div>
+      ) : null}
       {can ? (
         <div className={'alloweach' + (byDay ? ' alloweach--on' : '')}>
           <div className="alloweach__mode">
@@ -631,6 +653,9 @@ function AllowRow({ kind, name, unit, days, rate, ratio, claim, card, onDays, on
                   <select className="select" value={r} onChange={(e) => onEach(i, e.target.value)}>
                     {ratioOptions(kind, r).map((o) => <option key={o.v} value={o.v}>{o.t}</option>)}
                   </select>
+                  {r !== '1/1' && onEachWhy ? (
+                    <WhyInput kind={kind} ratio={r} value={(plan.eachWhy && plan.eachWhy[i]) || ''} onChange={(v) => onEachWhy(i, v)} />
+                  ) : null}
                 </label>
               ))}
             </div>
@@ -895,6 +920,11 @@ export default function App() {
         const next = []
         for (let i = 0; i < days; i++) next.push(old[i] || base)
         al[kind + 'Each'] = next
+        const oldWhy = Array.isArray(al[kind + 'EachWhy']) ? al[kind + 'EachWhy'] : []
+        const baseWhy = String(al[kind + 'Why'] || '')
+        const nextWhy = []
+        for (let i = 0; i < days; i++) nextWhy.push(oldWhy[i] !== undefined ? oldWhy[i] : (old[i] ? '' : baseWhy))
+        al[kind + 'EachWhy'] = nextWhy
       }
       return Object.assign({}, prev, { allow: al })
     })
@@ -908,9 +938,36 @@ export default function App() {
       const next = []
       for (let k = 0; k < Math.max(days, i + 1); k++) next.push(k === i ? v : (old[k] || base))
       al[kind + 'Each'] = next
+      /* 비율을 바꾸면 그 날의 사유는 지운다 (이전 비율의 사유가 남아 틀린 문구가 나가지 않게) */
+      const ow = Array.isArray(al[kind + 'EachWhy']) ? al[kind + 'EachWhy'] : []
+      const nw = []
+      for (let k = 0; k < Math.max(days, i + 1); k++) nw.push(k === i ? '' : (ow[k] || ''))
+      al[kind + 'EachWhy'] = nw
       return Object.assign({}, prev, { allow: al })
     })
   }
+  function setEachWhy(kind, i, v) {
+    setS((prev) => {
+      const al = Object.assign({}, prev.allow)
+      const days = Math.max(0, Math.floor(num(al[kind + 'Days'])))
+      const ow = Array.isArray(al[kind + 'EachWhy']) ? al[kind + 'EachWhy'] : []
+      const nw = []
+      for (let k = 0; k < Math.max(days, i + 1); k++) nw.push(k === i ? v : (ow[k] || ''))
+      al[kind + 'EachWhy'] = nw
+      return Object.assign({}, prev, { allow: al })
+    })
+  }
+  function setMealTime(i, key, v) {
+    setS((prev) => {
+      const al = Object.assign({}, prev.allow)
+      const base = Array.isArray(al.mealTimes) && al.mealTimes.length ? al.mealTimes : MEAL_TIMES_DEFAULT
+      al.mealTimes = base.map((t, k) => (k === i ? Object.assign({}, t, { [key]: v }) : t))
+      return Object.assign({}, prev, { allow: al })
+    })
+  }
+  const mealPreview = useMemo(
+    () => mealByDays(s.trip.startAt, s.trip.endAt, s.allow.mealTimes, s.allow.mealMode),
+    [s.trip.startAt, s.trip.endAt, s.allow.mealTimes, s.allow.mealMode])
   /* 1일차 = 출장 시작일 … 날짜와 요일을 함께 보여 준다 */
   const dayNames = useMemo(() => {
     const d0 = dateOnly(s.trip.startAt)
@@ -1305,14 +1362,36 @@ export default function App() {
     up('allow', { dailyDays: d.days, mealDays: d.days, lodgeNights: d.nights })
   }, [s.trip.startAt, s.trip.endAt, s.allow.autoDays, up])
 
-  /* 당일 출장이면 식비는 1식(1/3)이 통례 — 비율 자동 제안 */
+  /* 출장 시각 + 식사시간대 → 날짜별 식비 감액 · 사유 자동 (식사시간대 설정을 켠 경우).
+     시각 · 식사시간대 · 일수가 바뀔 때만 다시 정한다 (그 뒤 날짜별로 손으로 고친 값은 그대로 둔다). */
+  const mealTimesKey = JSON.stringify(s.allow.mealTimes || [])
   useEffect(() => {
-    if (!s.allow.autoDays) return
+    if (!s.allow.mealAuto) return
+    const d = autoDays(s.trip.startAt, s.trip.endAt)
+    if (!d || num(s.allow.mealDays) !== d.days) return
+    const r = mealByDays(s.trip.startAt, s.trip.endAt, s.allow.mealTimes, s.allow.mealMode)
+    if (!r) return
+    if (d.days === 1) {
+      up('allow', { mealByDay: false, mealRatio: r[0].ratio, mealWhy: r[0].why })
+    } else {
+      up('allow', {
+        mealByDay: true,
+        mealEach: r.map((x) => x.ratio),
+        mealEachWhy: r.map((x) => x.why),
+        mealRatio: '1/1', mealWhy: '',
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.trip.startAt, s.trip.endAt, s.allow.mealAuto, s.allow.mealMode, mealTimesKey, s.allow.mealDays, up])
+
+  /* 당일 출장이면 식비는 1식(1/3)이 통례 — 비율 자동 제안 (식사시간대 자동을 끈 경우) */
+  useEffect(() => {
+    if (!s.allow.autoDays || s.allow.mealAuto) return
     const d = autoDays(s.trip.startAt, s.trip.endAt)
     if (!d) return
     if (d.sameDay && s.allow.mealRatio === '1/1') up('allow', { mealRatio: '1/3' })
     if (!d.sameDay && s.allow.mealRatio === '1/3') up('allow', { mealRatio: '1/1' })
-  }, [s.trip.startAt, s.trip.endAt, s.allow.autoDays, s.allow.mealRatio, up])
+  }, [s.trip.startAt, s.trip.endAt, s.allow.autoDays, s.allow.mealAuto, s.allow.mealRatio, up])
 
   /* 차량을 임차 · 제공받은 경우 일비 1/2 — 공용차량 선택 시 제안 */
   useEffect(() => {
@@ -1815,7 +1894,7 @@ export default function App() {
         <div className="brand">
           <span className="brand__mark">여비</span>
           <span className="brand__name">여비정산 신청서 · 운임비 산출내역 · 출장보고서</span>
-          <span className="brand__ver">v7.5.5</span>
+          <span className="brand__ver">v7.5.4</span>
         </div>
         <span className="topbar__sep" />
         <span className="topbar__meta">
@@ -1829,8 +1908,6 @@ export default function App() {
         <button className="btn btn--sm" onClick={() => out('bundle')} disabled={busy === 'bundle'}>
           {busy === 'bundle' ? '생성 중…' : '전체 다운로드'}
         </button>
-        {/* 만든이 표시 (화면 오른쪽 위) */}
-        <span className="madeby" title="이 프로그램을 만든 사람">Made by <b>SmartVibe</b></span>
       </header>
 
       <div className="shell">
@@ -2587,7 +2664,47 @@ export default function App() {
                       text="기준단가표로 일비 · 식비 · 숙박비 단가 자동 적용" />
                     <Switch checked={s.allow.appliedRateCol} onChange={(v) => up('allow', { appliedRateCol: v })}
                       text="신청서 '단가' 칸에 감액 적용 후 단가를 적기" />
+                    <Switch checked={!!s.allow.mealAuto} onChange={(v) => up('allow', { mealAuto: v })}
+                      text="출장 시각과 식사시간대로 식비 감액 자동 적용 (자체 여비 지침 적용 기관용)" />
                   </div>
+                  {s.allow.mealAuto ? (
+                    <div className="mealtimes">
+                      <div className="mealtimes__head">
+                        <b>식사시간대</b>
+                        <span className="help">출장 시간에 아래 시간대가 들어가면 그 끼니의 식비를 지급합니다. 기관 지침에 맞게 고치세요.</span>
+                      </div>
+                      <div className="mealtimes__rows">
+                        {(s.allow.mealTimes && s.allow.mealTimes.length ? s.allow.mealTimes : MEAL_TIMES_DEFAULT).map((t, i) => (
+                          <div className="mealtimes__row" key={i}>
+                            <span className="mealtimes__name">{t.name}</span>
+                            <input className="input" type="time" value={t.from || ''}
+                              onChange={(e) => setMealTime(i, 'from', e.target.value)} />
+                            <span>~</span>
+                            <input className="input" type="time" value={t.to || ''}
+                              onChange={(e) => setMealTime(i, 'to', e.target.value)} />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mealtimes__opt">
+                        <div className="seg" role="group" aria-label="식사시간대 포함 기준">
+                          <button type="button" className="seg__btn" aria-pressed={s.allow.mealMode !== 'overlap'}
+                            onClick={() => up('allow', { mealMode: 'contain' })}>시간대 전체가 출장 시간 안에 있을 때</button>
+                          <button type="button" className="seg__btn" aria-pressed={s.allow.mealMode === 'overlap'}
+                            onClick={() => up('allow', { mealMode: 'overlap' })}>조금이라도 겹치면</button>
+                        </div>
+                        <button type="button" className="btn btn--sm btn--ghost"
+                          onClick={() => up('allow', { mealTimes: MEAL_TIMES_DEFAULT.map((x) => Object.assign({}, x)) })}>기본값으로</button>
+                      </div>
+                      {mealPreview ? (
+                        <div className="help" style={{ marginTop: 6 }}>
+                          {mealPreview.map((r, i) => (
+                            <div key={i}>{(i + 1) + '일차' + (dayNames[i] ? ' ' + dayNames[i] : '')} : {r.ratio === '1/1' ? '아침·점심·저녁 모두 포함 → 전액' : (r.why + ' → ' + r.ratio)}</div>
+                          ))}
+                          <div>날짜별 값은 아래 식비에서 고칠 수 있습니다. (출장 시각이나 식사시간대를 바꾸면 다시 자동으로 정해집니다.)</div>
+                        </div>
+                      ) : <div className="help">출장정보 단계에서 출발·종료 일시(시각 포함)를 입력하면 날짜별로 계산합니다.</div>}
+                    </div>
+                  ) : null}
                   <Note kind="accent">
                     {autoDays(s.trip.startAt, s.trip.endAt)
                       ? '출장 ' + autoDays(s.trip.startAt, s.trip.endAt).days + '일 · ' +
@@ -2626,23 +2743,25 @@ export default function App() {
                     <AllowRow
                       kind="meal" name="식 비 ⒝" unit="일"
                       days={s.allow.mealDays} rate={s.allow.mealRate}
-                      ratio={s.allow.mealRatio} claim={c.meal} card={s.allow.mealCard}
+                      ratio={s.allow.mealRatio} why={s.allow.mealWhy} claim={c.meal} card={s.allow.mealCard}
                       plan={c.mealPlan} dayNames={dayNames}
                       onByDay={(on) => setByDay('meal', on)} onEach={(i, v) => setEach('meal', i, v)}
+                      onWhy={(v) => up('allow', { mealWhy: v })} onEachWhy={(i, v) => setEachWhy('meal', i, v)}
                       onDays={(v) => up('allow', { mealDays: v, autoDays: false })}
                       onRate={(v) => up('allow', { mealRate: v, autoRate: false })}
-                      onRatio={(v) => up('allow', { mealRatio: v })}
+                      onRatio={(v) => up('allow', { mealRatio: v, mealWhy: '' })}
                       onCard={(v) => up('allow', { mealCard: v })}
                     />
                     <AllowRow
                       kind="daily" name="일 비 ⒞" unit="일"
                       days={s.allow.dailyDays} rate={s.allow.dailyRate}
-                      ratio={s.allow.dailyRatio} claim={c.daily} card={s.allow.dailyCard}
+                      ratio={s.allow.dailyRatio} why={s.allow.dailyWhy} claim={c.daily} card={s.allow.dailyCard}
                       plan={c.dailyPlan} dayNames={dayNames}
                       onByDay={(on) => setByDay('daily', on)} onEach={(i, v) => setEach('daily', i, v)}
+                      onWhy={(v) => up('allow', { dailyWhy: v })} onEachWhy={(i, v) => setEachWhy('daily', i, v)}
                       onDays={(v) => up('allow', { dailyDays: v, autoDays: false })}
                       onRate={(v) => up('allow', { dailyRate: v, autoRate: false })}
-                      onRatio={(v) => up('allow', { dailyRatio: v })}
+                      onRatio={(v) => up('allow', { dailyRatio: v, dailyWhy: '' })}
                       onCard={(v) => up('allow', { dailyCard: v })}
                     />
                   </div>
@@ -3207,9 +3326,6 @@ export default function App() {
           </Card>
         </aside>
       </div>
-
-      {/* 만든이 표시 : 창이 좁아 위쪽 표시가 숨겨져도 화면 맨 아래에는 항상 남는다 */}
-      <footer className="appfoot">Made by <b>SmartVibe</b></footer>
       {ratesOpen ? (
         <Modal title="기준단가표" sub="자동 입력에 쓰이는 기본값 · 이 컴퓨터에만 저장 · 고치면 바로 저장됩니다" onClose={closeRates}
           right={<button className="btn btn--sm btn--ghost" onClick={restoreRates}>초기값 복원</button>}>
