@@ -63,14 +63,10 @@ function receiptList(s) {
 const IMG_MAX_W = 38000
 const IMG_MAX_H = 50000
 
-/* 감액 사유 문구. 비고에 이미 그 비율(예: 1/2)이 적혀 있으면 사유를 되풀이하지 않는다. */
+/* 감액 사유 문구 : 직접 입력한 것만. */
 function whyOf(kind, ratio, note, custom) {
-  /* 직접 고르거나 적은 사유가 있으면 그것을 그대로 쓴다 */
-  const c = String(custom || '').trim()
-  if (c) return c
-  const w = ratioWhy(kind, ratio)
-  if (!w) return ''
-  return String(note || '').indexOf(String(ratio)) >= 0 ? '' : w
+  /* 사유는 직접 입력한 경우에만 적는다 (자동 문구 없음) */
+  return String(custom || '').trim()
 }
 /* 비고에 적는 감액 줄.
    - 반복(매일 같음) : '× 1/2 (사유)' 한 줄 (단가 칸에 감액 적용 단가를 적는 설정이면 생략)

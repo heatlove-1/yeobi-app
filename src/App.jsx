@@ -6,7 +6,7 @@ import {
   isSharedMode, setSharedMode, wipeAllData,
   fetchDistanceKakao, fileSize,
   TRANSPORTS, transportMeta, transportKind,
-  RATIOS, ratioOptions, dateOnly, planFormula, whyPresets, ratioWhy,
+  RATIOS, ratioOptions, dateOnly, planFormula, whyPresets,
 } from './lib/calc.js'
 import { downloadOne, downloadBundle, openPrintView, download, prepareImages } from './lib/docs.js'
 import {
@@ -582,7 +582,7 @@ function WhyInput({ kind, ratio, value, onChange }) {
   return (
     <>
       <input className="input why__input" list={id} value={value || ''}
-        placeholder={'비워 두면 \u201c' + (ratioWhy(kind, ratio) || '사유 없음') + '\u201d'}
+        placeholder="필요할 때만 입력 (비워 두면 비고에 비율만 적힘)"
         onChange={(e) => onChange(e.target.value)} />
       <datalist id={id}>
         {presets.map((p) => <option key={p} value={p} />)}
@@ -2698,7 +2698,7 @@ export default function App() {
                       {mealPreview ? (
                         <div className="help" style={{ marginTop: 6 }}>
                           {mealPreview.map((r, i) => (
-                            <div key={i}>{(i + 1) + '일차' + (dayNames[i] ? ' ' + dayNames[i] : '')} : {r.ratio === '1/1' ? '아침·점심·저녁 모두 포함 → 전액' : (r.why + ' → ' + r.ratio)}</div>
+                            <div key={i}>{(i + 1) + '일차' + (dayNames[i] ? ' ' + dayNames[i] : '')} : {r.ratio === '1/1' ? '아침·점심·저녁 모두 포함 → 전액' : ((r.missing.length ? r.missing.join('·') + ' 제외' : '') + ' → ' + r.ratio)}</div>
                           ))}
                           <div>날짜별 값은 아래 식비에서 고칠 수 있습니다. (출장 시각이나 식사시간대를 바꾸면 다시 자동으로 정해집니다.)</div>
                         </div>

@@ -410,8 +410,7 @@ export function mealByDays(startAt, endAt, times, mode) {
     })
     const n = list.length - missing.length
     const ratio = n >= list.length ? '1/1' : (n <= 0 ? '0/1' : n + '/' + list.length)
-    const why = ratio === '1/1' ? '' : (n <= 0 ? '출장시간 중 식사시간대 없음' : '출장시간상 ' + missing.join('·') + ' 제외')
-    out.push({ n: n, ratio: ratio, missing: missing, why: why, total: list.length })
+    out.push({ n: n, ratio: ratio, missing: missing, why: '', total: list.length })
   }
   return out
 }
